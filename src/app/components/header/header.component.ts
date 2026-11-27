@@ -4,14 +4,14 @@ import { EmergencyService } from '../../services/emergency.service';
 import { CustomizerService } from '../../services/customizer.service';
 import { DatabaseService } from '../../services/database.service';
 import { AccessAuthService } from '../../services/access-auth.service';
-import { VistaOperativa } from '../../app';
+import { UiStateService, VistaOperativa } from '../../services/ui-state.service';
+import { RealtimeStreamService } from '../../services/realtime-stream.service';
 
 @Component({
   selector: 'app-header',
   standalone: true,
   imports: [CommonModule],
   template: `
-    <!-- Banner de Alerta Crítica en Tiempo Real -->
     @if (db.alertaActiva()) {
       <div class="bg-red-600 text-white px-4 py-2.5 flex items-center justify-between text-xs font-bold animate-pulse shadow-xl border-b-2 border-red-300 select-none z-50">
         <div class="flex items-center gap-2 flex-wrap">
@@ -41,7 +41,7 @@ import { VistaOperativa } from '../../app';
       [style.color]="customizer.config().tema.colorHeaderTexto"
     >
       <div class="max-w-7xl mx-auto flex items-center justify-between gap-3">
-        <!-- Identidad y Semáforo de Conexión -->
+        <!-- Identidad y Semáforo SSE Tiempo Real -->
         <div class="flex items-center gap-2.5 min-w-0">
           <div class="relative flex-shrink-0">
             <img
@@ -65,22 +65,27 @@ import { VistaOperativa } from '../../app';
             <div class="flex items-center gap-1.5 text-[11px] mt-0.5 truncate">
               <span class="opacity-90 font-semibold truncate">{{ emergency.evento().nombre }}</span>
               <span class="opacity-40">•</span>
-              @if (db.conectado()) {
+              @if (stream.conectadoSSE()) {
+                <span class="inline-flex items-center gap-1 text-emerald-300 font-bold whitespace-nowrap" title="Conectado vía Server-Sent Events (<20ms)">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                  <span>Push SSE Vivo</span>
+                </span>
+              } @else if (db.conectado()) {
                 <span class="inline-flex items-center gap-1 text-emerald-300 font-bold whitespace-nowrap">
                   <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                  <span>En Vivo</span>
+                  <span>Sincronizado</span>
                 </span>
               } @else {
                 <span class="inline-flex items-center gap-1 text-amber-300 font-bold whitespace-nowrap">
                   <span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-                  <span>Modo Offline</span>
+                  <span>Cola Offline</span>
                 </span>
               }
             </div>
           </div>
         </div>
 
-        <!-- Selector de Módulos Operativos (Escritorio / Tablet; en móvil usa el Dock inferior) -->
+        <!-- Selector de Módulos Operativos -->
         <div class="hidden md:flex items-center p-1 rounded-xl bg-black/40 border border-white/20 shadow-inner gap-1">
           @if (!auth.esModoApkBrigadista()) {
             <button
@@ -147,7 +152,7 @@ import { VistaOperativa } from '../../app';
               [class.font-black]="vistaActiva === 'admin'"
               class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white/85 hover:text-white transition-all cursor-pointer whitespace-nowrap"
             >
-              <span>Personal y Flota</span>
+              <span>Personal y Eventos</span>
             </button>
           }
         </div>
@@ -156,7 +161,7 @@ import { VistaOperativa } from '../../app';
         <div class="flex items-center gap-1.5 sm:gap-2 text-xs flex-shrink-0">
           @if (!auth.esModoApkBrigadista()) {
             <button
-              (click)="abrirModalRed()"
+              (click)="ui.abrirModalRed()"
               class="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#05372d] hover:bg-[#0b5948] text-white text-[11px] sm:text-xs font-bold border border-emerald-400/50 cursor-pointer shadow-xs transition-all"
               title="Mostrar Código QR para conectar celulares de brigadistas"
             >
@@ -164,11 +169,11 @@ import { VistaOperativa } from '../../app';
             </button>
 
             <button
-              (click)="abrirModalLogin()"
+              (click)="ui.abrirModalLogin()"
               class="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold border border-white/20 cursor-pointer transition-all"
-              title="Cambiar rol o iniciar sesión con usuario específico"
+              title="Iniciar sesión individual cifrada (SuperUsuario o Paramédico)"
             >
-              <span>{{ emergency.esSuperUsuario() ? 'Rol: Admin' : 'Cambiar Rol' }}</span>
+              <span>{{ emergency.esSuperUsuario() ? 'Rol: Admin' : 'Cuenta' }}</span>
             </button>
 
             @if (emergency.esSuperUsuario()) {
@@ -177,7 +182,7 @@ import { VistaOperativa } from '../../app';
                 class="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#f59e0b] hover:bg-amber-400 text-black text-xs font-black cursor-pointer shadow-sm transition-all"
                 title="Cambiar colores y apariencia de la pantalla"
               >
-                <span>Personalizar</span>
+                <span>Temas</span>
               </button>
             }
 
@@ -215,18 +220,12 @@ export class HeaderComponent {
   customizer = inject(CustomizerService);
   db = inject(DatabaseService);
   auth = inject(AccessAuthService);
+  ui = inject(UiStateService);
+  stream = inject(RealtimeStreamService);
 
   @Input() vistaActiva: VistaOperativa = 'dashboard';
 
   cambiarVista(vista: VistaOperativa) {
-    window.dispatchEvent(new CustomEvent('cambiar-vista', { detail: vista }));
-  }
-
-  abrirModalRed() {
-    window.dispatchEvent(new CustomEvent('abrir-modal-red'));
-  }
-
-  abrirModalLogin() {
-    window.dispatchEvent(new CustomEvent('abrir-modal-login'));
+    this.ui.navegarAVista(vista, this.auth.esModoApkBrigadista());
   }
 }

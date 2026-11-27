@@ -2,6 +2,7 @@ import { Component, inject, signal, computed, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { EmergencyService } from '../../services/emergency.service';
 import { CustomizerService, CustomWidget, DynamicKpi } from '../../services/customizer.service';
+import { UiStateService } from '../../services/ui-state.service';
 import { Atencion, Sector, TriageColor } from '../../models/emergency.model';
 import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.component';
 
@@ -86,7 +87,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
                   {{ customizer.config().textos.nombreEvento }}
                 </h1>
 
-                @if (emergency.esSuperUsuario()) {
+                @if (emergency.esSuperUsuario() && ui.modoEdicionLego()) {
                   <button 
                     (click)="editarEvento()"
                     class="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-900 text-xs font-black shadow-md cursor-pointer flex items-center gap-1.5 transition-all hover:scale-105 border border-amber-500"
@@ -123,7 +124,34 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
               </div>
             </div>
 
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              @if (emergency.esSuperUsuario() && emergency.historialEventos().length > 1) {
+                <select
+                  [value]="emergency.evento().id"
+                  (change)="cambiarOperativoActivo($event)"
+                  class="px-3 py-2.5 rounded-xl bg-black/35 text-amber-200 border border-amber-400/40 text-xs font-bold cursor-pointer"
+                  title="Cambiar entre operativos registrados (Historial Multievento)"
+                >
+                  @for (ev of emergency.historialEventos(); track ev.id) {
+                    <option [value]="ev.id" class="text-slate-900 bg-white">
+                      {{ ev.estado === 'ACTIVO' ? '● ' : '○ ' }}{{ ev.nombre }} ({{ ev.totalAtenciones || 0 }} pac.)
+                    </option>
+                  }
+                </select>
+              }
+
+              @if (emergency.esSuperUsuario()) {
+                <button
+                  type="button"
+                  (click)="ui.toggleModoEdicionLego()"
+                  class="px-3.5 py-2.5 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer border shadow-xs"
+                  [ngClass]="ui.modoEdicionLego() ? 'bg-amber-400 text-slate-950 border-amber-500' : 'bg-black/30 text-white/90 border-white/25 hover:bg-black/45'"
+                  title="Desbloquea o bloquea los botones de edición LEGO para evitar toques accidentales durante emergencias"
+                >
+                  <span>{{ ui.modoEdicionLego() ? '🔓 Edición Activa' : '🔒 Diseño Seguro' }}</span>
+                </button>
+              }
+
               <button 
                 (click)="abrirReporte()"
                 class="px-4 py-2.5 rounded-xl text-white text-xs font-black flex items-center gap-2 transition-all cursor-pointer shadow-sm border border-white/25 hover:scale-105"
@@ -132,19 +160,16 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
                 <svg class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
                 </svg>
-                <span>{{ emergency.esSuperUsuario() ? 'Descargar Informe y Excel' : 'Ver Informe del Evento' }}</span>
+                <span>{{ emergency.esSuperUsuario() ? 'Informe y Excel' : 'Ver Informe' }}</span>
               </button>
 
               @if (emergency.esSuperUsuario()) {
                 <button 
                   (click)="simularAlerta()"
-                  class="px-4 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black flex items-center gap-2 transition-all cursor-pointer shadow-sm hover:scale-105"
+                  class="px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
                   title="Hacer sonar alarma de alerta en todos los sectores"
                 >
-                  <svg class="w-4 h-4 text-white animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/>
-                  </svg>
-                  <span>Sirena General</span>
+                  <span>Sirena</span>
                 </button>
               }
             </div>
@@ -165,7 +190,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
               <span>Resumen Rápido del Operativo</span>
             </h3>
 
-            @if (emergency.esSuperUsuario()) {
+            @if (emergency.esSuperUsuario() && ui.modoEdicionLego()) {
               <button 
                 (click)="abrirNuevoKpi()"
                 class="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-900 border border-amber-500 text-xs font-black cursor-pointer shadow-xs flex items-center gap-1.5 transition-all hover:scale-105"
@@ -202,7 +227,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
                       {{ kpi.badgeTexto }}
                     </span>
 
-                    @if (emergency.esSuperUsuario()) {
+                    @if (emergency.esSuperUsuario() && ui.modoEdicionLego()) {
                       <div class="flex items-center gap-0.5 opacity-80 group-hover:opacity-100 transition-opacity">
                         <button (click)="customizer.moverKpi(kpi.id, 'izq')" class="p-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] cursor-pointer" title="Mover a la izquierda">◀</button>
                         <button (click)="customizer.moverKpi(kpi.id, 'der')" class="p-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] cursor-pointer" title="Mover a la derecha">▶</button>
@@ -248,7 +273,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
               </h3>
             </div>
 
-            @if (emergency.esSuperUsuario()) {
+            @if (emergency.esSuperUsuario() && ui.modoEdicionLego()) {
               <button 
                 (click)="abrirNuevoWidget()"
                 class="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-900 border border-amber-500 text-xs font-black cursor-pointer shadow-xs flex items-center gap-1.5 transition-all hover:scale-105"
@@ -283,7 +308,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
                   </div>
 
                   <!-- BARRA LEGO DE EDICIÓN RÁPIDA EN 1 CLIC -->
-                  @if (emergency.esSuperUsuario()) {
+                  @if (emergency.esSuperUsuario() && ui.modoEdicionLego()) {
                     <div class="flex items-center gap-1 flex-shrink-0">
                       <button 
                         (click)="customizer.moverWidget(widget.id, 'arriba')"
@@ -532,7 +557,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
               </h3>
             </div>
 
-            @if (emergency.esSuperUsuario()) {
+            @if (emergency.esSuperUsuario() && ui.modoEdicionLego()) {
               <button 
                 (click)="abrirNuevoSector()"
                 class="px-3 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-900 border border-amber-500 text-xs font-black cursor-pointer shadow-xs flex items-center gap-1.5 transition-all hover:scale-105"
@@ -562,7 +587,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
                         {{ sec.codigo }}
                       </span>
 
-                      @if (emergency.esSuperUsuario()) {
+                      @if (emergency.esSuperUsuario() && ui.modoEdicionLego()) {
                         <div class="flex items-center gap-1" (click)="$event.stopPropagation()">
                           <button 
                             (click)="editarSector(sec)"
@@ -713,6 +738,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
 export class DashboardComponent {
   emergency = inject(EmergencyService);
   customizer = inject(CustomizerService);
+  ui = inject(UiStateService);
   filtroEstadoSeleccionado = 'TODOS';
 
   // Signals de Filtrado Cruzado (Cross-Filtering estilo Power BI)
@@ -891,7 +917,14 @@ export class DashboardComponent {
   }
 
   abrirReporte() {
-    window.dispatchEvent(new CustomEvent('abrir-modal-reporte'));
+    this.ui.abrirModalReporte();
+  }
+
+  cambiarOperativoActivo(ev: Event) {
+    const id = (ev.target as HTMLSelectElement).value;
+    if (id && id !== this.emergency.evento().id) {
+      this.emergency.activarOperativoExistente(id);
+    }
   }
 
   abrirNuevoKpi() {

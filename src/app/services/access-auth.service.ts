@@ -1,6 +1,7 @@
 import { Injectable, signal, computed, inject, OnDestroy } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { EmergencyService } from './emergency.service';
+import { UiStateService } from './ui-state.service';
 import { resolveApiBaseUrl, buildSepamHeaders } from './api-config.util';
 
 export interface RespuestaVerificacion {
@@ -10,6 +11,7 @@ export interface RespuestaVerificacion {
   expira_at_timestamp?: number;
   hora_expira?: string;
   clave?: string;
+  token?: string;
   datos?: any;
 }
 
@@ -29,6 +31,7 @@ export interface RespuestaGeneracion {
 export class AccessAuthService implements OnDestroy {
   private http = inject(HttpClient);
   private emergency = inject(EmergencyService);
+  private ui = inject(UiStateService);
 
   private get baseUrl(): string {
     return resolveApiBaseUrl();
@@ -75,7 +78,6 @@ export class AccessAuthService implements OnDestroy {
     const urlParams = new URLSearchParams(window.location.search);
     const path = window.location.pathname.toLowerCase();
 
-    // Modo Brigadista / QR / APK: acceso directo a terminal de campo sin exponer administración
     if (
       urlParams.get('modo') === 'apk' ||
       window.location.protocol === 'capacitor:' ||
@@ -119,6 +121,9 @@ export class AccessAuthService implements OnDestroy {
           next: (res) => {
             if (res.valido) {
               this.segundosRestantes.set(res.expira_en_segundos);
+              if (res.token) {
+                localStorage.setItem('sepam_session_token', res.token);
+              }
               if (res.expira_at_timestamp) {
                 this.expiraAtTimestamp.set(res.expira_at_timestamp);
                 localStorage.setItem('sepam_pmu_access_expira_at', res.expira_at_timestamp.toString());
@@ -145,7 +150,7 @@ export class AccessAuthService implements OnDestroy {
     if (param) {
       this.emergency.setUsuarioSesion(param, false);
     }
-    window.dispatchEvent(new CustomEvent('cambiar-vista', { detail: 'movil' }));
+    this.ui.navegarAVista('movil', true);
   }
 
   salirModoBrigadistaAPmu() {
@@ -157,7 +162,7 @@ export class AccessAuthService implements OnDestroy {
     if (!savedKey) {
       this.accesoAutorizado.set(false);
     }
-    window.dispatchEvent(new CustomEvent('cambiar-vista', { detail: 'dashboard' }));
+    this.ui.navegarAVista('dashboard');
   }
 
   private aplicarSesionAutorizada(res: RespuestaVerificacion, claveFallback: string, onSuccess?: () => void) {
@@ -174,6 +179,9 @@ export class AccessAuthService implements OnDestroy {
       sessionStorage.removeItem('sepam_modo_brigadista');
       localStorage.setItem('sepam_pmu_access_key', claveReal);
       localStorage.setItem('sepam_pmu_access_expira_at', expiraMs.toString());
+      if (res.token) {
+        localStorage.setItem('sepam_session_token', res.token);
+      }
     }
 
     this.activarSuperUsuarioAutomatico();
@@ -243,12 +251,14 @@ export class AccessAuthService implements OnDestroy {
     this.claveActiva.set(null);
     this.expiraAtTimestamp.set(null);
     this.segundosRestantes.set(0);
+    this.ui.modoEdicionLego.set(false);
     this.emergency.cerrarSesionAInvitado();
 
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('sepam_modo_brigadista');
       localStorage.removeItem('sepam_pmu_access_key');
       localStorage.removeItem('sepam_pmu_access_expira_at');
+      localStorage.removeItem('sepam_session_token');
     }
 
     if (motivo) {

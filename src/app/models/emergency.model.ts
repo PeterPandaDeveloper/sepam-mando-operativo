@@ -1,6 +1,6 @@
 export type TriageColor = 'ROJO' | 'AMARILLO' | 'VERDE' | 'NEGRO';
 
-export type AtencionEstado = 
+export type AtencionEstado =
   | 'DISPONIBLE'
   | 'EN_ATENCION'
   | 'TRASLADO_AL_ACV'
@@ -15,7 +15,7 @@ export type AtencionEstado =
   | 'ALTA_AMBULANCIA'
   | 'TRASLADO_HOSPITALARIO';
 
-export type MotivoAtencion = 
+export type MotivoAtencion =
   | 'Trauma o caída'
   | 'Malestar general'
   | 'Dolor torácico'
@@ -27,16 +27,22 @@ export type MotivoAtencion =
   | 'Herida cortante'
   | 'Otro motivo';
 
-export type MedioTraslado = 
+export type MedioTraslado =
   | 'Marcha asistida'
   | 'Silla de ruedas'
   | 'Camilla'
   | 'Ambulancia';
 
-export type CondicionAparente = 
+export type CondicionAparente =
   | 'Aparentemente estable'
   | 'Requiere vigilancia continua'
   | 'Compromiso vital / Inestable';
+
+export type EstadoPupilar =
+  | 'Isocóricas normorreactivas (2mm)'
+  | 'Midriáticas (dilatadas)'
+  | 'Mióticas (puntiformes)'
+  | 'Anisocóricas (asimétricas)';
 
 export interface Sector {
   id: string;
@@ -50,7 +56,7 @@ export interface Sector {
 
 export interface ACV {
   id: string;
-  codigo: string; // ACV-1, ACV-2
+  codigo: string;
   nombre: string;
   ubicacion: string;
   encargado: string;
@@ -60,7 +66,7 @@ export interface ACV {
 
 export interface Ambulancia {
   id: string;
-  codigo: string; // ALFA-01, BRAVO-02
+  codigo: string;
   placa: string;
   tipo: 'Soporte Vital Avanzado' | 'Soporte Vital Básico';
   paramedicoResponsable: string;
@@ -74,7 +80,7 @@ export interface SuperUsuario {
   id: string;
   nombre: string;
   usuario: string;
-  passwordTemporal: string;
+  passwordTemporal?: string;
   rol: 'SUPER_ADMIN' | 'DIRECTOR_MEDICO' | 'JEFE_OPERACIONES';
   telefono: string;
   email: string;
@@ -98,27 +104,28 @@ export interface InvitadoUsuario {
   id: string;
   nombre: string;
   usuario: string;
-  passwordTemporal?: string;
   rol: 'INVITADO';
-  telefono?: string;
-  email?: string;
 }
 
 export type UsuarioSesion = SuperUsuario | Paramedico | InvitadoUsuario;
 
 export interface SignosVitales {
-  fc: number; // lpm
-  paSistolica: number; // mmHg
-  paDiastolica: number; // mmHg
-  fr: number; // rpm
-  spo2: number; // %
-  temperatura: number; // °C
-  glasgow: number; // 3-15
-  glucometria?: number; // mg/dL
+  fc: number;
+  paSistolica: number;
+  paDiastolica: number;
+  fr: number;
+  spo2: number;
+  temperatura: number;
+  glasgow: number;
+  glasgowOcular?: number; // 1-4
+  glasgowVerbal?: number; // 1-5
+  glasgowMotora?: number; // 1-6
+  pupilas?: EstadoPupilar;
+  glucometria?: number;
 }
 
 export interface Atencion {
-  id: string; // ej. AT-004
+  id: string;
   codigo: string;
   eventoId: string;
   sectorId: string;
@@ -130,20 +137,22 @@ export interface Atencion {
   motivoDetalle?: string;
   estado: AtencionEstado;
   horaInicio: string;
+  version?: number;
 
-  // Datos Filiares del Paciente (Cédula de Ecuador requerida por el cliente)
-  cedula?: string; // 10 dígitos Ecuador
+  // Datos Filiares del Paciente
+  cedula?: string;
   nombresPaciente?: string;
   apellidosPaciente?: string;
   edadPaciente?: number;
   generoPaciente?: 'M' | 'F' | 'OTRO';
+  alergiasAntecedentes?: string;
 
   // Medicación administrada
   medicamentosInSitu?: string;
 
   // Traslado hacia ACV o Ambulancia
   destinoInicial?: 'ACV' | 'AMBULANCIA' | 'IN_SITU';
-  acvDestinoId?: string; // ACV 1 o ACV 2
+  acvDestinoId?: string;
   acvDestinoNombre?: string;
   medioTraslado?: MedioTraslado;
   condicionAparente?: CondicionAparente;
@@ -151,10 +160,11 @@ export interface Atencion {
   horaInicioTraslado?: string;
   horaLlegadaACV?: string;
 
-  // Triage ACV
+  // Triage START
   triage?: TriageColor;
   triageHora?: string;
   triageEvaluador?: string;
+  criterioStart?: string;
 
   // Consulta en ACV
   medicoAsignado?: string;
@@ -166,15 +176,17 @@ export interface Atencion {
   resolucionACV?: 'ALTA_ACV' | 'OBSERVACION' | 'TRASLADO_AMBULANCIA';
   horaResolucionACV?: string;
 
-  // Módulo de Ambulancia y Derivación Hospitalaria
+  // Módulo de Ambulancia y Formulario MSP-002
   ambulanciaId?: string;
   ambulanciaCodigo?: string;
   paramedicoAmbulancia?: string;
+  horaDespachoAmbulancia?: string;
   horaLlegadaAmbulancia?: string;
   resolucionAmbulancia?: 'ALTA_AMBULATORIA' | 'TRASLADO_HOSPITAL';
-  hojaAtencionNumero?: string; // N° de Hoja de Atención Prehospitalaria MSP
-  casaSaludDestino?: string; // Hospital de Destino
-  medicoReceptorHospital?: string; // Nombre del Médico que recibe en Emergencias
+  hojaAtencionNumero?: string;
+  casaSaludDestino?: string;
+  medicoReceptorHospital?: string;
+  firmaMedicoBase64?: string;
   horaEntregaHospital?: string;
   observacionesAmbulancia?: string;
 }
@@ -189,16 +201,19 @@ export interface EventoOperativo {
   horario: string;
   riesgo: 'Bajo' | 'Medio' | 'Alto' | 'Extremo';
   aforoEstimado: number;
+  estado?: 'ACTIVO' | 'CERRADO';
+  totalAtenciones?: number;
+  totalRojos?: number;
 }
 
 export interface LogAuditoria {
   id: string;
-  timestamp: string; // ej: 18:24:12
+  timestamp: string;
   fecha: string;
-  usuario: string; // ej: pedro.zavala, param02
+  usuario: string;
   nombreUsuario: string;
   rol: string;
-  accion: 'INICIO_SESION' | 'NUEVA_ATENCION' | 'TRIAGE_ASIGNADO' | 'TRASLADO_ACV' | 'ALTA_MEDICA' | 'DERIVACION_HOSPITAL' | 'ALERTA_EMITIDA' | 'CAMBIO_SECTOR';
+  accion: string;
   detalles: string;
   dispositivo: string;
 }

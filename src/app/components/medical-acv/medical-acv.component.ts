@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EmergencyService } from '../../services/emergency.service';
 import { Atencion, TriageColor, SignosVitales, ACV } from '../../models/emergency.model';
+import { evaluarAlgoritmoSTART } from '../../utils/clinical.util';
 
 @Component({
   selector: 'app-medical-acv',
@@ -146,10 +147,65 @@ import { Atencion, TriageColor, SignosVitales, ACV } from '../../models/emergenc
                 </div>
               </div>
 
-              <div>
-                <label class="block text-xs font-black text-[#07483b] mb-2 uppercase">
-                  Toca un Color para Clasificar al Paciente:
-                </label>
+              <div class="space-y-3">
+                <div class="flex items-center justify-between flex-wrap gap-2">
+                  <label class="block text-xs font-black text-[#07483b] uppercase">
+                    Clasificación Clínica START:
+                  </label>
+                  <button
+                    type="button"
+                    (click)="usarAsistenteStartAcv.set(!usarAsistenteStartAcv())"
+                    class="px-3 py-1 rounded-lg text-[11px] font-black cursor-pointer border transition-all"
+                    [ngClass]="usarAsistenteStartAcv() ? 'bg-[#07483b] text-white border-[#07483b]' : 'bg-amber-50 text-amber-950 border-amber-300'"
+                  >
+                    {{ usarAsistenteStartAcv() ? '✓ Árbol de Decisión START Activo' : '⚡ Usar Árbol Clínico START' }}
+                  </button>
+                </div>
+
+                @if (usarAsistenteStartAcv()) {
+                  <div class="p-3.5 rounded-xl bg-[#f5f4ed] border border-[#07483b]/30 space-y-2 text-xs">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label class="flex items-center justify-between bg-white p-2 rounded-lg border border-[#d2dfd8]">
+                        <span class="font-bold">1. ¿Deambula?</span>
+                        <input type="checkbox" [(ngModel)]="acvStart.camina" (ngModelChange)="recalcularStartAcv()" class="w-4 h-4 accent-[#07483b]"/>
+                      </label>
+                      <label class="flex items-center justify-between bg-white p-2 rounded-lg border border-[#d2dfd8]">
+                        <span class="font-bold">2. ¿Respira espontáneo?</span>
+                        <input type="checkbox" [(ngModel)]="acvStart.respira" (ngModelChange)="recalcularStartAcv()" class="w-4 h-4 accent-[#07483b]"/>
+                      </label>
+                      <label class="flex items-center justify-between bg-white p-2 rounded-lg border border-[#d2dfd8]">
+                        <span class="font-bold">3. FR (rpm):</span>
+                        <input type="number" [(ngModel)]="acvStart.fr" (ngModelChange)="recalcularStartAcv()" class="w-16 bg-[#f5f4ed] border border-[#d2dfd8] rounded px-2 py-0.5 font-mono font-black text-center"/>
+                      </label>
+                      <label class="flex items-center justify-between bg-white p-2 rounded-lg border border-[#d2dfd8]">
+                        <span class="font-bold">4. ¿Pulso radial presente?</span>
+                        <input type="checkbox" [(ngModel)]="acvStart.pulso" (ngModelChange)="recalcularStartAcv()" class="w-4 h-4 accent-[#07483b]"/>
+                      </label>
+                      <label class="flex items-center justify-between bg-white p-2 rounded-lg border border-[#d2dfd8] sm:col-span-2">
+                        <span class="font-bold">5. ¿Obedece órdenes verbales sencillas?</span>
+                        <input type="checkbox" [(ngModel)]="acvStart.ordenes" (ngModelChange)="recalcularStartAcv()" class="w-4 h-4 accent-[#07483b]"/>
+                      </label>
+                    </div>
+
+                    <div class="flex items-center justify-between pt-2 border-t border-[#d2dfd8]">
+                      <span class="text-[11px] font-mono font-bold text-[#07483b]">{{ resultadoStartAcv().criterio }}</span>
+                      <button
+                        type="button"
+                        (click)="asignarTriage(resultadoStartAcv().color, resultadoStartAcv().criterio)"
+                        class="px-4 py-2 rounded-xl font-black text-xs uppercase cursor-pointer shadow-sm"
+                        [ngClass]="{
+                          'bg-red-600 text-white': resultadoStartAcv().color === 'ROJO',
+                          'bg-amber-400 text-black': resultadoStartAcv().color === 'AMARILLO',
+                          'bg-emerald-600 text-white': resultadoStartAcv().color === 'VERDE',
+                          'bg-slate-800 text-white': resultadoStartAcv().color === 'NEGRO'
+                        }"
+                      >
+                        Aplicar {{ resultadoStartAcv().color }} →
+                      </button>
+                    </div>
+                  </div>
+                }
+
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button (click)="asignarTriage('ROJO')" class="p-4 rounded-xl bg-red-50 border-2 border-red-600 hover:bg-red-100 text-left cursor-pointer transition-all flex items-start gap-3">
                     <div class="w-7 h-7 rounded-full bg-red-600 text-white flex items-center justify-center font-black text-xs flex-shrink-0">R</div>
@@ -435,6 +491,28 @@ export class MedicalAcvComponent {
   anamnesis = '';
   diagnostico = '';
 
+  usarAsistenteStartAcv = signal(false);
+  acvStart = { camina: false, respira: true, fr: 20, pulso: true, ordenes: true };
+  resultadoStartAcv = signal(evaluarAlgoritmoSTART({
+    camina: false,
+    respira: true,
+    frecuenciaRespiratoria: 20,
+    pulsoRadialPresente: true,
+    obedeceOrdenes: true
+  }));
+
+  recalcularStartAcv() {
+    this.resultadoStartAcv.set(
+      evaluarAlgoritmoSTART({
+        camina: this.acvStart.camina,
+        respira: this.acvStart.respira,
+        frecuenciaRespiratoria: Number(this.acvStart.fr) || 20,
+        pulsoRadialPresente: this.acvStart.pulso,
+        obedeceOrdenes: this.acvStart.ordenes
+      })
+    );
+  }
+
   cambiarAcv(id: string) {
     const a = this.emergency.acvs().find(item => item.id === id);
     if (a) this.acvActivo.set(a);
@@ -491,15 +569,21 @@ export class MedicalAcvComponent {
     this.seleccionarParaTriage(item);
   }
 
-  asignarTriage(color: TriageColor) {
+  asignarTriage(color: TriageColor, criterio?: string) {
     if (!this.pacienteSeleccionadoTriage) return;
     this.emergency.recibirEnACV(this.pacienteSeleccionadoTriage.id, {
       cedula: this.cedulaPaciente,
       nombres: this.nombresPaciente,
       apellidos: this.apellidosPaciente,
-      edad: this.edadPaciente
+      edad: this.edadPaciente,
+      genero: this.generoPaciente
     });
-    this.emergency.clasificarTriage(this.pacienteSeleccionadoTriage.id, color, this.acvActivo().encargado);
+    this.emergency.clasificarTriage(
+      this.pacienteSeleccionadoTriage.id,
+      color,
+      this.acvActivo().encargado,
+      criterio || `Evaluación clínica en ${this.acvActivo().codigo}: ${color}`
+    );
     this.pacienteSeleccionadoTriage = null;
   }
 

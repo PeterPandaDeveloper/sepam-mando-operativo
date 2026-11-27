@@ -1,10 +1,12 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EmergencyService } from '../../services/emergency.service';
 import { DatabaseService } from '../../services/database.service';
 import { NetworkService } from '../../services/network.service';
-import { Paramedico, Sector, ACV, Ambulancia, SuperUsuario } from '../../models/emergency.model';
+import { UiStateService } from '../../services/ui-state.service';
+import { Paramedico, ACV, Ambulancia } from '../../models/emergency.model';
+import { descargarArchivoCSV, descargarArchivoExcelHtml } from '../../utils/clinical.util';
 
 @Component({
   selector: 'app-admin-panel',
@@ -468,64 +470,140 @@ import { Paramedico, Sector, ACV, Ambulancia, SuperUsuario } from '../../models/
       }
 
       <!-- ======================================================== -->
-      <!-- PESTAÑA 6: CONFIGURACIÓN DEL EVENTO MASIVO -->
+      <!-- PESTAÑA 6: GESTIÓN MULTIEVENTO E HISTORIAL DE OPERATIVOS -->
       <!-- ======================================================== -->
       @if (tabActiva === 'evento') {
-        <div class="bg-white border border-[#d2dfd8] rounded-xl p-5 shadow-sm space-y-4 max-w-2xl">
-          <div class="border-b border-[#edece4] pb-3">
-            <h3 class="text-sm font-bold uppercase tracking-wider text-[#07483b]">
-              Parámetros Generales del Evento Masivo
-            </h3>
-            <p class="text-xs text-[#648279]">Actualiza los datos del show en vivo para reportes y dashboards.</p>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <!-- Editar Evento Activo o Crear Nuevo Operativo -->
+          <div class="bg-white border border-[#d2dfd8] rounded-xl p-5 shadow-sm space-y-4">
+            <div class="border-b border-[#edece4] pb-3 flex items-center justify-between">
+              <div>
+                <h3 class="text-sm font-bold uppercase tracking-wider text-[#07483b]">
+                  {{ modoCrearNuevoEvento ? 'Crear Nuevo Operativo (Archiva el actual)' : 'Editar Operativo Activo' }}
+                </h3>
+                <p class="text-xs text-[#648279]">Cada evento mantiene sus pacientes y reportes Excel aislados.</p>
+              </div>
+              <button
+                type="button"
+                (click)="toggleModoNuevoEvento()"
+                class="px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer border transition-all"
+                [ngClass]="modoCrearNuevoEvento ? 'bg-slate-200 text-slate-800 border-slate-300' : 'bg-amber-400 text-slate-950 border-amber-500'"
+              >
+                {{ modoCrearNuevoEvento ? 'Cancelar Nuevo' : '+ Nuevo Evento' }}
+              </button>
+            </div>
+
+            <div class="space-y-3 text-xs">
+              <div>
+                <label class="block font-bold text-[#405c54] mb-1">Nombre Oficial del Evento:</label>
+                <input type="text" [(ngModel)]="eventoForm.nombre" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs font-bold text-[#0d2822]"/>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block font-bold text-[#405c54] mb-1">Ciudad / Cantón:</label>
+                  <input type="text" [(ngModel)]="eventoForm.ciudad" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
+                </div>
+                <div>
+                  <label class="block font-bold text-[#405c54] mb-1">Lugar / Recinto:</label>
+                  <input type="text" [(ngModel)]="eventoForm.lugar" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-3 gap-3">
+                <div>
+                  <label class="block font-bold text-[#405c54] mb-1">Fecha:</label>
+                  <input type="text" [(ngModel)]="eventoForm.fecha" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
+                </div>
+                <div>
+                  <label class="block font-bold text-[#405c54] mb-1">Horario:</label>
+                  <input type="text" [(ngModel)]="eventoForm.horario" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
+                </div>
+                <div>
+                  <label class="block font-bold text-[#405c54] mb-1">Aforo Estimado:</label>
+                  <input type="number" [(ngModel)]="eventoForm.aforoEstimado" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
+                </div>
+              </div>
+
+              <div class="pt-2 flex flex-wrap items-center gap-3">
+                @if (modoCrearNuevoEvento) {
+                  <button
+                    type="button"
+                    (click)="crearOperativoNuevo()"
+                    class="px-5 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black cursor-pointer shadow-sm"
+                  >
+                    ✓ Crear y Activar Nuevo Operativo
+                  </button>
+                } @else {
+                  <button
+                    type="button"
+                    (click)="guardarCambiosEvento()"
+                    class="px-5 py-2.5 rounded-lg bg-[#07483b] hover:bg-[#0b5948] text-white text-xs font-black cursor-pointer shadow-sm"
+                  >
+                    Guardar Cambios del Evento
+                  </button>
+
+                  <button
+                    type="button"
+                    (click)="confirmarReinicioAtenciones()"
+                    class="px-4 py-2.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-800 border border-red-300 text-xs font-bold cursor-pointer"
+                  >
+                    Limpiar Fichas de este Evento
+                  </button>
+                }
+              </div>
+            </div>
           </div>
 
-          <div class="space-y-3 text-xs">
-            <div>
-              <label class="block font-bold text-[#405c54] mb-1">Nombre Oficial del Evento:</label>
-              <input type="text" [(ngModel)]="eventoForm.nombre" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs font-bold text-[#0d2822]"/>
-            </div>
-
-            <div class="grid grid-cols-2 gap-3">
+          <!-- Historial Multievento -->
+          <div class="bg-white border border-[#d2dfd8] rounded-xl p-5 shadow-sm space-y-4">
+            <div class="border-b border-[#edece4] pb-3 flex items-center justify-between">
               <div>
-                <label class="block font-bold text-[#405c54] mb-1">Ciudad / Cantón:</label>
-                <input type="text" [(ngModel)]="eventoForm.ciudad" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
-              </div>
-              <div>
-                <label class="block font-bold text-[#405c54] mb-1">Lugar / Recinto:</label>
-                <input type="text" [(ngModel)]="eventoForm.lugar" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
+                <h3 class="text-sm font-bold uppercase tracking-wider text-[#07483b]">
+                  Historial de Operativos Registrados ({{ emergency.historialEventos().length }})
+                </h3>
+                <p class="text-xs text-[#648279]">Consulta o descarga el Excel de cualquier cobertura anterior sin perder datos.</p>
               </div>
             </div>
 
-            <div class="grid grid-cols-3 gap-3">
-              <div>
-                <label class="block font-bold text-[#405c54] mb-1">Fecha:</label>
-                <input type="text" [(ngModel)]="eventoForm.fecha" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
-              </div>
-              <div>
-                <label class="block font-bold text-[#405c54] mb-1">Horario:</label>
-                <input type="text" [(ngModel)]="eventoForm.horario" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
-              </div>
-              <div>
-                <label class="block font-bold text-[#405c54] mb-1">Aforo Estimado:</label>
-                <input type="number" [(ngModel)]="eventoForm.aforoEstimado" class="w-full bg-[#f5f4ed] border border-[#d2dfd8] rounded-lg p-2 text-xs text-[#0d2822]"/>
-              </div>
-            </div>
+            <div class="space-y-2.5 max-h-96 overflow-y-auto">
+              @for (ev of emergency.historialEventos(); track ev.id) {
+                <div class="p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                     [ngClass]="ev.estado === 'ACTIVO' ? 'bg-emerald-50/70 border-emerald-500' : 'bg-[#f5f4ed] border-[#d2dfd8]'">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <span class="font-black text-[#0d2822] text-sm">{{ ev.nombre }}</span>
+                      <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold"
+                            [ngClass]="ev.estado === 'ACTIVO' ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-700'">
+                        {{ ev.estado }}
+                      </span>
+                    </div>
+                    <p class="text-[11px] text-[#405c54] mt-0.5">{{ ev.ciudad }} • {{ ev.lugar }} ({{ ev.fecha }})</p>
+                    <p class="text-[10px] font-mono font-bold text-[#07483b] mt-0.5">
+                      Pacientes registrados: {{ ev.totalAtenciones || 0 }} • Críticos Rojos: {{ ev.totalRojos || 0 }}
+                    </p>
+                  </div>
 
-            <div class="pt-2 flex flex-wrap items-center gap-3">
-              <button 
-                (click)="guardarCambiosEvento()"
-                class="px-5 py-2.5 rounded-lg bg-[#07483b] hover:bg-[#0b5948] text-white text-xs font-black cursor-pointer shadow-sm"
-              >
-                Guardar Parámetros del Evento
-              </button>
-
-              <button 
-                type="button"
-                (click)="confirmarReinicioAtenciones()"
-                class="px-4 py-2.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-800 border border-red-300 text-xs font-bold cursor-pointer"
-              >
-                Limpiar Fichas para Nuevo Evento
-              </button>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      (click)="db.descargarExcel(ev.id)"
+                      class="px-2.5 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-700 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Excel
+                    </button>
+                    @if (ev.estado !== 'ACTIVO') {
+                      <button
+                        type="button"
+                        (click)="activarEventoDesdeTabla(ev.id)"
+                        class="px-3 py-1.5 rounded-lg bg-[#07483b] hover:bg-[#0b5948] text-white text-[11px] font-black cursor-pointer"
+                      >
+                        Activar
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
             </div>
           </div>
         </div>
@@ -968,6 +1046,7 @@ export class AdminPanelComponent {
   emergency = inject(EmergencyService);
   db = inject(DatabaseService);
   network = inject(NetworkService);
+  private ui = inject(UiStateService);
 
   tabActiva: 'paramedicos' | 'superusuarios' | 'sectores' | 'acvs' | 'ambulancias' | 'evento' | 'red' | 'poliglota' = 'paramedicos';
   pestanaQRAdmin: 'local' | 'nube' = 'local';
@@ -975,11 +1054,12 @@ export class AdminPanelComponent {
   mostrarModalParamedico = false;
   mostrarModalAmbulancia = false;
   mostrarModalACV = false;
+  modoCrearNuevoEvento = false;
 
   eventoForm = { ...this.emergency.evento() };
 
   abrirModalRed() {
-    window.dispatchEvent(new CustomEvent('abrir-modal-red'));
+    this.ui.abrirModalRed();
   }
 
   copiarUrlAdmin(url: string) {
@@ -1236,80 +1316,81 @@ export class AdminPanelComponent {
     }
   }
 
+  toggleModoNuevoEvento() {
+    this.modoCrearNuevoEvento = !this.modoCrearNuevoEvento;
+    if (this.modoCrearNuevoEvento) {
+      this.eventoForm = {
+        id: '',
+        nombre: '',
+        tipo: 'Evento Masivo',
+        ciudad: 'QUITO',
+        lugar: '',
+        fecha: new Date().toLocaleDateString('es-EC'),
+        horario: '16:00 - 23:30',
+        riesgo: 'Alto',
+        aforoEstimado: 15000
+      };
+    } else {
+      this.eventoForm = { ...this.emergency.evento() };
+    }
+  }
+
+  crearOperativoNuevo() {
+    if (!this.eventoForm.nombre.trim()) return;
+    this.emergency.crearNuevoOperativo({
+      nombre: this.eventoForm.nombre.trim(),
+      tipo: this.eventoForm.tipo || 'Evento Masivo',
+      ciudad: this.eventoForm.ciudad || 'QUITO',
+      lugar: this.eventoForm.lugar || 'Recinto Principal',
+      fecha: this.eventoForm.fecha || new Date().toLocaleDateString('es-EC'),
+      horario: this.eventoForm.horario || '16:00 - 23:30',
+      riesgo: this.eventoForm.riesgo || 'Alto',
+      aforoEstimado: Number(this.eventoForm.aforoEstimado) || 10000
+    });
+    this.modoCrearNuevoEvento = false;
+  }
+
+  activarEventoDesdeTabla(id: string) {
+    this.emergency.activarOperativoExistente(id);
+  }
+
   guardarCambiosEvento() {
     this.emergency.actualizarEvento(this.eventoForm);
   }
 
   confirmarReinicioAtenciones() {
-    if (confirm('¿Deseas limpiar todas las fichas de pacientes actuales para iniciar un nuevo operativo desde cero? (Asegúrate de haber descargado antes el reporte Excel).')) {
+    if (confirm('¿Deseas limpiar las fichas del operativo actual? (Los demás eventos archivados no se verán afectados).')) {
       this.emergency.reiniciarAtencionesOperativo();
     }
   }
 
-  private descargarExcelHtml(titulo: string, columnas: string[], filas: string[][], nombreArchivo: string) {
-    const ths = columnas
-      .map(c => `<th style="background:#07483b;color:#ffffff;padding:8px;border:1px solid #cbd5e1;">${c}</th>`)
-      .join('');
-    const trs = filas
-      .map(
-        r =>
-          `<tr>${r
-            .map(celda => `<td style="padding:6px;border:1px solid #cbd5e1;">${(celda ?? '').toString().replace(/</g, '&lt;')}</td>`)
-            .join('')}</tr>`
-      )
-      .join('');
-    const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="UTF-8"></head><body><h3>${titulo}</h3><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></body></html>`;
-    const blob = new Blob(['\uFEFF' + html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', nombreArchivo);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  }
-
-  // ==========================================
-  // EXPORTACIÓN A CSV Y EXCEL
-  // ==========================================
-  private descargarTexto(contenido: string, nombreArchivo: string) {
-    const blob = new Blob(['\uFEFF' + contenido], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', nombreArchivo);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  }
-
   exportarParamedicosCSV() {
-    const headers = 'ID,Nombre,Usuario,ClaveTemporal,Rol,Sector,Telefono,Estado\n';
-    const rows = this.emergency.personal().map(p => 
-      `"${p.id}","${p.nombre}","${p.usuario}","${p.passwordTemporal}","${p.rol}","${p.sectorNombre}","${p.telefono}","${p.estado}"`
-    ).join('\n');
-    this.descargarTexto(headers + rows, `sepam_paramedicos_${Date.now()}.csv`);
+    descargarArchivoCSV(
+      ['ID', 'Nombre', 'Usuario', 'Rol', 'Sector', 'Telefono', 'Estado'],
+      this.emergency.personal().map(p => [p.id, p.nombre, p.usuario, p.rol, p.sectorNombre, p.telefono, p.estado]),
+      `sepam_paramedicos_${Date.now()}.csv`
+    );
   }
 
   exportarParamedicosExcel() {
-    this.descargarExcelHtml(
+    descargarArchivoExcelHtml(
       'SEPAM - Planilla Oficial de Brigadistas y Paramédicos',
-      ['ID', 'Nombre Completo', 'Usuario', 'Clave Temporal', 'Rol Operativo', 'Sector Asignado', 'Teléfono', 'Estado'],
-      this.emergency.personal().map(p => [p.id, p.nombre, p.usuario, p.passwordTemporal, p.rol, p.sectorNombre, p.telefono, p.estado]),
+      ['ID', 'Nombre Completo', 'Usuario', 'Rol Operativo', 'Sector Asignado', 'Teléfono', 'Estado'],
+      this.emergency.personal().map(p => [p.id, p.nombre, p.usuario, p.rol, p.sectorNombre, p.telefono, p.estado]),
       `sepam_paramedicos_${Date.now()}.xls`
     );
   }
 
   exportarAmbulanciasCSV() {
-    const headers = 'ID,Codigo,Placa,Tipo,Responsable,Conductor,Estado\n';
-    const rows = this.emergency.ambulancias().map(a => 
-      `"${a.id}","${a.codigo}","${a.placa}","${a.tipo}","${a.paramedicoResponsable}","${a.conductor || ''}","${a.estado}"`
-    ).join('\n');
-    this.descargarTexto(headers + rows, `sepam_ambulancias_${Date.now()}.csv`);
+    descargarArchivoCSV(
+      ['ID', 'Codigo', 'Placa', 'Tipo', 'Responsable', 'Conductor', 'Estado'],
+      this.emergency.ambulancias().map(a => [a.id, a.codigo, a.placa, a.tipo, a.paramedicoResponsable, a.conductor || '', a.estado]),
+      `sepam_ambulancias_${Date.now()}.csv`
+    );
   }
 
   exportarAmbulanciasExcel() {
-    this.descargarExcelHtml(
+    descargarArchivoExcelHtml(
       'SEPAM - Flota Móvil de Ambulancias',
       ['ID', 'Código', 'Placa', 'Tipo de Unidad', 'Paramédico Responsable', 'Conductor', 'Estado'],
       this.emergency.ambulancias().map(a => [a.id, a.codigo, a.placa, a.tipo, a.paramedicoResponsable, a.conductor || '', a.estado]),
@@ -1318,15 +1399,15 @@ export class AdminPanelComponent {
   }
 
   exportarACVsCSV() {
-    const headers = 'ID,Codigo,Nombre,Ubicacion,Encargado,CapacidadCamillas,Activo\n';
-    const rows = this.emergency.acvs().map(a => 
-      `"${a.id}","${a.codigo}","${a.nombre}","${a.ubicacion}","${a.encargado}","${a.capacidadCamillas}","${a.activo}"`
-    ).join('\n');
-    this.descargarTexto(headers + rows, `sepam_puestos_acv_${Date.now()}.csv`);
+    descargarArchivoCSV(
+      ['ID', 'Codigo', 'Nombre', 'Ubicacion', 'Encargado', 'CapacidadCamillas', 'Activo'],
+      this.emergency.acvs().map(a => [a.id, a.codigo, a.nombre, a.ubicacion, a.encargado, a.capacidadCamillas, String(a.activo)]),
+      `sepam_puestos_acv_${Date.now()}.csv`
+    );
   }
 
   exportarACVsExcel() {
-    this.descargarExcelHtml(
+    descargarArchivoExcelHtml(
       'SEPAM - Puestos Médicos Avanzados (ACV)',
       ['ID', 'Código', 'Nombre del Puesto', 'Ubicación', 'Médico Encargado', 'Camillas', 'Activo'],
       this.emergency.acvs().map(a => [a.id, a.codigo, a.nombre, a.ubicacion, a.encargado, String(a.capacidadCamillas), a.activo ? 'SÍ' : 'NO']),

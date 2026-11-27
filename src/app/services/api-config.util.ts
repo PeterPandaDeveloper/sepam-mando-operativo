@@ -1,11 +1,5 @@
 import { HttpHeaders } from '@angular/common/http';
 
-/**
- * Resuelve de forma centralizada la URL base del backend SEPAM:
- * - En Vercel / Producción HTTPS usa ruta relativa '' (proxy /api/* -> Oracle Cloud).
- * - En desarrollo local (:4200) apunta automáticamente a http://<hostname>:8000.
- * - En APK Capacitor o cuando se define ?server= o IP Hotspot manual, usa el host configurado.
- */
 export function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
@@ -33,7 +27,7 @@ export function resolveApiBaseUrl(): string {
 }
 
 /**
- * Construye cabeceras HTTP incluyendo X-SEPAM-Key cuando hay una sesión PMU activa.
+ * Incluye tanto X-SEPAM-Key (clave temporal PMU 2h) como Authorization Bearer Token firmado HMAC.
  */
 export function buildSepamHeaders(): HttpHeaders {
   let headers = new HttpHeaders();
@@ -42,13 +36,14 @@ export function buildSepamHeaders(): HttpHeaders {
     if (key) {
       headers = headers.set('X-SEPAM-Key', key);
     }
+    const bearer = localStorage.getItem('sepam_session_token');
+    if (bearer) {
+      headers = headers.set('Authorization', `Bearer ${bearer}`);
+    }
   }
   return headers;
 }
 
-/**
- * Formato militar 24h estándar (HH:MM:SS) para evitar inconsistencias de locale en DuckDB/SQLite.
- */
 export function horaActual24h(conSegundos: boolean = true): string {
   const d = new Date();
   const hh = d.getHours().toString().padStart(2, '0');

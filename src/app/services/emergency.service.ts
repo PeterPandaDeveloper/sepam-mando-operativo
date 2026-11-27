@@ -1,5 +1,6 @@
 import { Injectable, signal, computed, inject, OnDestroy } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { Subscription } from 'rxjs';
 import {
   Atencion,
   Sector,
@@ -17,6 +18,8 @@ import {
   LogAuditoria
 } from '../models/emergency.model';
 import { CustomizerService } from './customizer.service';
+import { OfflineQueueService } from './offline-queue.service';
+import { RealtimeStreamService } from './realtime-stream.service';
 import { resolveApiBaseUrl, buildSepamHeaders, horaActual24h, fechaActualDMY } from './api-config.util';
 
 @Injectable({
@@ -25,8 +28,12 @@ import { resolveApiBaseUrl, buildSepamHeaders, horaActual24h, fechaActualDMY } f
 export class EmergencyService implements OnDestroy {
   private http = inject(HttpClient);
   private customizer = inject(CustomizerService);
-  private intervaloSync: any = null;
+  private offlineQueue = inject(OfflineQueueService);
+  private realtime = inject(RealtimeStreamService);
+
+  private intervaloRespaldo: any = null;
   private syncEnProgreso = false;
+  private streamSub?: Subscription;
 
   private get baseUrl(): string {
     return resolveApiBaseUrl();
@@ -34,13 +41,12 @@ export class EmergencyService implements OnDestroy {
 
   logsAuditoria = signal<LogAuditoria[]>([]);
 
-  // 3 Super Usuarios Maestros
+  // 3 Super Usuarios Maestros (sin contraseñas en texto plano en cliente; la autenticación es PBKDF2 en servidor)
   superUsuarios = signal<SuperUsuario[]>([
     {
       id: 'su-1',
       nombre: 'admin1 (Administrador General SEPAM)',
       usuario: 'admin1',
-      passwordTemporal: 'admin2026*',
       rol: 'SUPER_ADMIN',
       telefono: '0990001122',
       email: 'admin1@sepamecuador.com'
@@ -49,7 +55,6 @@ export class EmergencyService implements OnDestroy {
       id: 'su-2',
       nombre: 'Pedro Zavala (Director de Operaciones)',
       usuario: 'pedro.zavala',
-      passwordTemporal: 'zavala2026*',
       rol: 'JEFE_OPERACIONES',
       telefono: '0993334455',
       email: 'pedro.zavala@sepamecuador.com'
@@ -58,7 +63,6 @@ export class EmergencyService implements OnDestroy {
       id: 'su-3',
       nombre: 'Sebastian Zavala (Director Médico)',
       usuario: 'sebastian.zavala',
-      passwordTemporal: 'zavala2026*',
       rol: 'DIRECTOR_MEDICO',
       telefono: '0995556677',
       email: 'sebastian.zavala@sepamecuador.com'
@@ -79,6 +83,7 @@ export class EmergencyService implements OnDestroy {
 
   esInvitado = computed(() => this.usuarioSesion().rol === 'INVITADO');
 
+  // Evento activo + Historial Multi-Evento
   evento = signal<EventoOperativo>({
     id: 'evt-001',
     nombre: 'OPERATIVO MASIVO SEPAM',
@@ -88,8 +93,11 @@ export class EmergencyService implements OnDestroy {
     fecha: '30 de septiembre de 2026',
     horario: '16:00 - 23:30',
     riesgo: 'Alto',
-    aforoEstimado: 28000
+    aforoEstimado: 28000,
+    estado: 'ACTIVO'
   });
+
+  historialEventos = signal<EventoOperativo[]>([]);
 
   sectoresBase = signal<Sector[]>([
     { id: 'sec-a', codigo: 'ZONA A', nombre: 'ZONA A - GRADAS', capacidadPersonal: 5, personalAsignado: [], totalAtenciones: 0, alertasActivas: 0 },
@@ -143,35 +151,19 @@ export class EmergencyService implements OnDestroy {
   ]);
 
   personal = signal<Paramedico[]>([
-    { id: 'param-1', nombre: 'Zuleyka Lara', usuario: 'param01', passwordTemporal: 'sepam01*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-b', sectorNombre: 'ZONA B - PUERTA Y ACCESOS', estado: 'DISPONIBLE', telefono: '0991112201', activo: true },
-    { id: 'param-2', nombre: 'Aldahir Lara', usuario: 'param02', passwordTemporal: 'sepam02*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-a', sectorNombre: 'ZONA A - GRADAS', estado: 'DISPONIBLE', telefono: '0991112202', activo: true },
-    { id: 'param-3', nombre: 'Carlos Mendoza', usuario: 'param03', passwordTemporal: 'sepam03*', rol: 'PARAMEDICO_AMBULANCIA', sectorActualId: 'sec-c', sectorNombre: 'ZONA C - ESCENARIO Y FOSO', estado: 'DISPONIBLE', telefono: '0991112203', activo: true },
-    { id: 'param-4', nombre: 'Diana Morales', usuario: 'param04', passwordTemporal: 'sepam04*', rol: 'PARAMEDICO_AMBULANCIA', sectorActualId: 'sec-c', sectorNombre: 'ZONA C - ESCENARIO Y FOSO', estado: 'DISPONIBLE', telefono: '0991112204', activo: true },
-    { id: 'param-5', nombre: 'Bryan Cajas', usuario: 'param05', passwordTemporal: 'sepam05*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-a', sectorNombre: 'ZONA A - GRADAS', estado: 'DISPONIBLE', telefono: '0991112205', activo: true },
-    { id: 'param-6', nombre: 'Estefanía Quishpe', usuario: 'param06', passwordTemporal: 'sepam06*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-a', sectorNombre: 'ZONA A - GRADAS', estado: 'DISPONIBLE', telefono: '0991112206', activo: true },
-    { id: 'param-7', nombre: 'Mateo Guanoluisa', usuario: 'param07', passwordTemporal: 'sepam07*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-b', sectorNombre: 'ZONA B - PUERTA Y ACCESOS', estado: 'DISPONIBLE', telefono: '0991112207', activo: true },
-    { id: 'param-8', nombre: 'Gabriela Tipán', usuario: 'param08', passwordTemporal: 'sepam08*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-c', sectorNombre: 'ZONA C - ESCENARIO Y FOSO', estado: 'DISPONIBLE', telefono: '0991112208', activo: true },
-    { id: 'param-9', nombre: 'Kevin Sornoza', usuario: 'param09', passwordTemporal: 'sepam09*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-d', sectorNombre: 'ZONA D - GENERAL Y CANCHA', estado: 'DISPONIBLE', telefono: '0991112209', activo: true },
-    { id: 'param-10', nombre: 'Valeria Chimbo', usuario: 'param10', passwordTemporal: 'sepam10*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-d', sectorNombre: 'ZONA D - GENERAL Y CANCHA', estado: 'DISPONIBLE', telefono: '0991112210', activo: true },
-    { id: 'param-11', nombre: 'Javier Paucar', usuario: 'param11', passwordTemporal: 'sepam11*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-d', sectorNombre: 'ZONA D - GENERAL Y CANCHA', estado: 'DISPONIBLE', telefono: '0991112211', activo: true },
-    { id: 'param-12', nombre: 'Lorena Moncayo', usuario: 'param12', passwordTemporal: 'sepam12*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-d', sectorNombre: 'ZONA D - GENERAL Y CANCHA', estado: 'DISPONIBLE', telefono: '0991112212', activo: true },
-    { id: 'param-13', nombre: 'Paulina Barreno', usuario: 'param13', passwordTemporal: 'sepam13*', rol: 'PARAMEDICO_ACV', sectorActualId: 'sec-c', sectorNombre: 'ACV-1 TRIBUNA NORTE', estado: 'DISPONIBLE', telefono: '0991112213', activo: true },
-    { id: 'param-14', nombre: 'David Chiluisa', usuario: 'param14', passwordTemporal: 'sepam14*', rol: 'PARAMEDICO_ACV', sectorActualId: 'sec-c', sectorNombre: 'ACV-2 GENERAL SUR', estado: 'DISPONIBLE', telefono: '0991112214', activo: true },
-    { id: 'param-15', nombre: 'Evelyn Sarzosa', usuario: 'param15', passwordTemporal: 'sepam15*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-a', sectorNombre: 'ZONA A - GRADAS', estado: 'DISPONIBLE', telefono: '0991112215', activo: true },
-    { id: 'param-16', nombre: 'Santiago Benalcázar', usuario: 'param16', passwordTemporal: 'sepam16*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-b', sectorNombre: 'ZONA B - PUERTA Y ACCESOS', estado: 'DISPONIBLE', telefono: '0991112216', activo: true },
-    { id: 'param-17', nombre: 'Camila Villalba', usuario: 'param17', passwordTemporal: 'sepam17*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-c', sectorNombre: 'ZONA C - ESCENARIO Y FOSO', estado: 'DISPONIBLE', telefono: '0991112217', activo: true },
-    { id: 'param-18', nombre: 'Diego Pillajo', usuario: 'param18', passwordTemporal: 'sepam18*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-d', sectorNombre: 'ZONA D - GENERAL Y CANCHA', estado: 'DISPONIBLE', telefono: '0991112218', activo: true },
-    { id: 'param-19', nombre: 'Tatiana Galarza', usuario: 'param19', passwordTemporal: 'sepam19*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-b', sectorNombre: 'ZONA B - PUERTA Y ACCESOS', estado: 'DISPONIBLE', telefono: '0991112219', activo: true },
-    { id: 'param-20', nombre: 'Andrés Alomoto', usuario: 'param20', passwordTemporal: 'sepam20*', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-a', sectorNombre: 'ZONA A - GRADAS', estado: 'DISPONIBLE', telefono: '0991112220', activo: true }
+    { id: 'param-1', nombre: 'Zuleyka Lara', usuario: 'param01', passwordTemporal: '••••••••', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-b', sectorNombre: 'ZONA B - PUERTA Y ACCESOS', estado: 'DISPONIBLE', telefono: '0991112201', activo: true },
+    { id: 'param-2', nombre: 'Aldahir Lara', usuario: 'param02', passwordTemporal: '••••••••', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-a', sectorNombre: 'ZONA A - GRADAS', estado: 'DISPONIBLE', telefono: '0991112202', activo: true },
+    { id: 'param-3', nombre: 'Carlos Mendoza', usuario: 'param03', passwordTemporal: '••••••••', rol: 'PARAMEDICO_AMBULANCIA', sectorActualId: 'sec-c', sectorNombre: 'ZONA C - ESCENARIO Y FOSO', estado: 'DISPONIBLE', telefono: '0991112203', activo: true },
+    { id: 'param-4', nombre: 'Diana Morales', usuario: 'param04', passwordTemporal: '••••••••', rol: 'PARAMEDICO_AMBULANCIA', sectorActualId: 'sec-c', sectorNombre: 'ZONA C - ESCENARIO Y FOSO', estado: 'DISPONIBLE', telefono: '0991112204', activo: true },
+    { id: 'param-5', nombre: 'Bryan Cajas', usuario: 'param05', passwordTemporal: '••••••••', rol: 'PARAMEDICO_CAMPO', sectorActualId: 'sec-a', sectorNombre: 'ZONA A - GRADAS', estado: 'DISPONIBLE', telefono: '0991112205', activo: true }
   ]);
 
   paramedicoActivo = signal<Paramedico>(this.personal()[0]);
-
-  // Sin pacientes ficticios quemados: se hidrata desde el backend (o caché offline local)
   atenciones = signal<Atencion[]>([]);
-
   notificacionActiva = signal<{ mensaje: string; tipo: 'info' | 'alerta' | 'exito' } | null>(null);
-  pendientesOffline = signal<number>(0);
+
+  // Exponer conteo reactivo desde el servicio cohesivo OfflineQueueService
+  pendientesOffline = this.offlineQueue.pendientes;
 
   personalOperativoTotal = computed(() => this.personal().filter(p => p.activo).length);
   personalDisponible = computed(() => this.personal().filter(p => p.activo && p.estado === 'DISPONIBLE').length);
@@ -189,8 +181,6 @@ export class EmergencyService implements OnDestroy {
   trasladosActivosACV = computed(() =>
     this.atenciones().filter(a => a.estado === 'TRASLADO_AL_ACV' || a.estado === 'PENDIENTE_TRIAGE').length
   );
-
-  trasladosActivos = computed(() => this.trasladosActivosACV());
 
   pacientesEnAmbulancia = computed(() =>
     this.atenciones().filter(a => a.estado === 'EN_AMBULANCIA' || a.estado === 'TRASLADO_AMBULANCIA')
@@ -229,9 +219,6 @@ export class EmergencyService implements OnDestroy {
   constructor() {
     if (typeof window !== 'undefined') {
       try {
-        const rawQueue = localStorage.getItem('sepam_offline_queue') || '[]';
-        this.pendientesOffline.set(JSON.parse(rawQueue).length);
-
         const cachedAtenciones = localStorage.getItem('sepam_cached_atenciones');
         if (cachedAtenciones) {
           this.atenciones.set(JSON.parse(cachedAtenciones));
@@ -249,14 +236,43 @@ export class EmergencyService implements OnDestroy {
         this.sincronizarTodoDesdeBackend();
       });
     }
+
+    // Suscribirse al bus de eventos en tiempo real SSE (<20ms)
+    this.streamSub = this.realtime.eventos$.subscribe(ev => {
+      if (ev.event === 'atencion_actualizada' || ev.event === 'atenciones_reiniciadas') {
+        this.cargarAtencionesDesdeBackend();
+        this.cargarHistorialEventos();
+      } else if (ev.event === 'evento_cambiado') {
+        this.cargarEventoDesdeBackend();
+        this.cargarHistorialEventos();
+        this.cargarAtencionesDesdeBackend();
+      } else if (ev.event === 'recursos_actualizados') {
+        this.cargarRecursosDesdeBackend();
+      } else if (ev.event === 'config_ui_actualizada') {
+        this.customizer.cargarDesdeServidor();
+      }
+    });
+
     this.iniciarSincronizacionBackend();
   }
 
   ngOnDestroy() {
-    if (this.intervaloSync) {
-      clearInterval(this.intervaloSync);
-      this.intervaloSync = null;
+    this.streamSub?.unsubscribe();
+    if (this.intervaloRespaldo) {
+      clearInterval(this.intervaloRespaldo);
+      this.intervaloRespaldo = null;
     }
+  }
+
+  // ==================== AUTENTICACIÓN CRIPTOGRÁFICA INDIVIDUAL ====================
+
+  autenticarUsuarioBackend(usuario: string, password: string) {
+    return this.http.post<{
+      autenticado: boolean;
+      token: string;
+      tipo: 'SUPER_USUARIO' | 'PARAMEDICO';
+      usuario: any;
+    }>(`${this.baseUrl}/api/auth/login`, { usuario, password });
   }
 
   // ==================== MAPEO Y PERSISTENCIA BACKEND ====================
@@ -287,6 +303,7 @@ export class EmergencyService implements OnDestroy {
     return {
       id: a.id,
       codigo: a.codigo || a.id,
+      evento_id: a.eventoId || this.evento().id,
       timestamp,
       fecha,
       sector_id: a.sectorId || '',
@@ -309,6 +326,7 @@ export class EmergencyService implements OnDestroy {
         apellidosPaciente: a.apellidosPaciente,
         edadPaciente: a.edadPaciente,
         generoPaciente: a.generoPaciente,
+        alergiasAntecedentes: a.alergiasAntecedentes,
         medicamentosInSitu: a.medicamentosInSitu,
         motivoDetalle: a.motivoDetalle,
         ubicacionEspecifica: a.ubicacionEspecifica,
@@ -322,6 +340,7 @@ export class EmergencyService implements OnDestroy {
         horaLlegadaACV: a.horaLlegadaACV,
         triageHora: a.triageHora,
         triageEvaluador: a.triageEvaluador,
+        criterioStart: a.criterioStart,
         medicoAsignado: a.medicoAsignado,
         signosVitales: a.signosVitales,
         anamnesis: a.anamnesis,
@@ -332,10 +351,12 @@ export class EmergencyService implements OnDestroy {
         horaResolucionACV: a.horaResolucionACV,
         ambulanciaId: a.ambulanciaId,
         paramedicoAmbulancia: a.paramedicoAmbulancia,
+        horaDespachoAmbulancia: a.horaDespachoAmbulancia,
         horaLlegadaAmbulancia: a.horaLlegadaAmbulancia,
         resolucionAmbulancia: a.resolucionAmbulancia,
         hojaAtencionNumero: a.hojaAtencionNumero,
         medicoReceptorHospital: a.medicoReceptorHospital,
+        firmaMedicoBase64: a.firmaMedicoBase64,
         observacionesAmbulancia: a.observacionesAmbulancia,
         horaEntregaHospital: a.horaEntregaHospital
       }
@@ -352,7 +373,6 @@ export class EmergencyService implements OnDestroy {
           : 'ALTA_IN_SITU'
     );
 
-    // Soportar signos vitales heredados de SQLite ({fc, pa: '120/80', sao2, glasgow})
     let signosNormalizados: SignosVitales | undefined = d.signosVitales;
     if (!signosNormalizados && d.fc) {
       const partesPa = typeof d.pa === 'string' ? d.pa.split('/') : ['120', '80'];
@@ -370,7 +390,8 @@ export class EmergencyService implements OnDestroy {
     return {
       id: row.id || row.codigo,
       codigo: row.codigo,
-      eventoId: 'evt-001',
+      eventoId: row.evento_id || this.evento().id,
+      version: row.version || 1,
       sectorId: row.sector_id || d.sectorId || 'sec-a',
       sectorNombre: row.sector_nombre || d.sectorNombre || 'ZONA GENERAL',
       ubicacionEspecifica: d.ubicacionEspecifica || d.ubicacion || row.sector_nombre || 'En terreno',
@@ -385,6 +406,7 @@ export class EmergencyService implements OnDestroy {
       apellidosPaciente: d.apellidosPaciente,
       edadPaciente: row.paciente_edad || d.edadPaciente,
       generoPaciente: row.paciente_genero || d.generoPaciente || 'M',
+      alergiasAntecedentes: d.alergiasAntecedentes,
       medicamentosInSitu: d.medicamentosInSitu || d.medicacion || d.tratamiento || d.curacion || d.inmovilizacion,
       destinoInicial: d.destinoInicial,
       acvDestinoId: d.acvDestinoId,
@@ -397,6 +419,7 @@ export class EmergencyService implements OnDestroy {
       triage: (row.triage_color as TriageColor) || d.triage,
       triageHora: d.triageHora || row.timestamp,
       triageEvaluador: d.triageEvaluador,
+      criterioStart: d.criterioStart,
       medicoAsignado: d.medicoAsignado,
       signosVitales: signosNormalizados,
       anamnesis: d.anamnesis,
@@ -408,11 +431,13 @@ export class EmergencyService implements OnDestroy {
       ambulanciaId: d.ambulanciaId,
       ambulanciaCodigo: row.ambulancia_codigo || d.ambulanciaCodigo,
       paramedicoAmbulancia: d.paramedicoAmbulancia,
+      horaDespachoAmbulancia: d.horaDespachoAmbulancia,
       horaLlegadaAmbulancia: d.horaLlegadaAmbulancia,
       resolucionAmbulancia: d.resolucionAmbulancia,
       hojaAtencionNumero: d.hojaAtencionNumero,
       casaSaludDestino: row.hospital || d.casaSaludDestino,
       medicoReceptorHospital: d.medicoReceptorHospital,
+      firmaMedicoBase64: d.firmaMedicoBase64,
       horaEntregaHospital: d.horaEntregaHospital,
       observacionesAmbulancia: d.observacionesAmbulancia
     };
@@ -433,47 +458,13 @@ export class EmergencyService implements OnDestroy {
         this.sincronizarColaOffline();
       },
       error: () => {
-        this.encolarAtencionOffline(payload);
+        this.offlineQueue.encolar(payload);
       }
     });
   }
 
-  private encolarAtencionOffline(payload: any) {
-    if (typeof window === 'undefined') return;
-    try {
-      const raw = localStorage.getItem('sepam_offline_queue') || '[]';
-      const cola: any[] = JSON.parse(raw);
-      const idx = cola.findIndex(item => item.id === payload.id);
-      if (idx >= 0) {
-        cola[idx] = payload;
-      } else {
-        cola.push(payload);
-      }
-      localStorage.setItem('sepam_offline_queue', JSON.stringify(cola));
-      this.pendientesOffline.set(cola.length);
-    } catch {}
-  }
-
   sincronizarColaOffline() {
-    if (typeof window === 'undefined') return;
-    try {
-      const raw = localStorage.getItem('sepam_offline_queue');
-      if (!raw) return;
-      const cola: any[] = JSON.parse(raw);
-      if (cola.length === 0) {
-        this.pendientesOffline.set(0);
-        return;
-      }
-      const lote = [...cola];
-      localStorage.removeItem('sepam_offline_queue');
-      this.pendientesOffline.set(0);
-
-      lote.forEach(item => {
-        this.http.post(`${this.baseUrl}/api/atenciones`, item).subscribe({
-          error: () => this.encolarAtencionOffline(item)
-        });
-      });
-    } catch {}
+    this.offlineQueue.sincronizar(item => this.http.post(`${this.baseUrl}/api/atenciones`, item));
   }
 
   guardarLogEnBackend(log: LogAuditoria) {
@@ -488,49 +479,94 @@ export class EmergencyService implements OnDestroy {
       detalles: log.detalles,
       dispositivo: log.dispositivo
     };
-    this.http.post(`${this.baseUrl}/api/logs`, payload).subscribe({
-      next: () => {},
-      error: () => {}
-    });
+    this.http.post(`${this.baseUrl}/api/logs`, payload).subscribe({ error: () => {} });
   }
 
-  guardarEventoEnBackend(evt: EventoOperativo) {
-    const payload = {
-      nombre: evt.nombre,
-      tipo: evt.tipo,
-      ciudad: evt.ciudad,
-      lugar: evt.lugar,
-      fecha: evt.fecha,
-      horario: evt.horario,
-      riesgo: evt.riesgo,
-      aforo_estimado: evt.aforoEstimado
+  // ==================== GESTIÓN MULTIEVENTO CON HISTORIAL AISLADO ====================
+
+  private mapearFilaEvento(row: any): EventoOperativo {
+    return {
+      id: row.id || 'evt-001',
+      nombre: row.nombre,
+      tipo: row.tipo || 'Evento Masivo',
+      ciudad: row.ciudad || 'QUITO',
+      lugar: row.lugar || '',
+      fecha: row.fecha || '',
+      horario: row.horario || '',
+      riesgo: (row.riesgo as EventoOperativo['riesgo']) || 'Alto',
+      aforoEstimado: Number(row.aforo_estimado) || 10000,
+      estado: row.estado || 'ACTIVO',
+      totalAtenciones: Number(row.total_atenciones || 0),
+      totalRojos: Number(row.total_rojos || 0)
     };
-    this.http.post(`${this.baseUrl}/api/evento`, payload, { headers: buildSepamHeaders() }).subscribe({
-      next: () => {},
-      error: () => {}
-    });
   }
 
   cargarEventoDesdeBackend() {
     this.http.get<any>(`${this.baseUrl}/api/evento`).subscribe({
       next: (row) => {
         if (row && row.nombre) {
-          const ev: EventoOperativo = {
-            id: row.id || 'evt-001',
-            nombre: row.nombre,
-            tipo: row.tipo || 'Evento Masivo',
-            ciudad: row.ciudad || 'QUITO',
-            lugar: row.lugar || '',
-            fecha: row.fecha || '',
-            horario: row.horario || '',
-            riesgo: (row.riesgo as EventoOperativo['riesgo']) || 'Alto',
-            aforoEstimado: Number(row.aforo_estimado) || 10000
-          };
+          const ev = this.mapearFilaEvento(row);
           this.evento.set(ev);
           this.customizer.sincronizarTextosConEvento(ev);
         }
       },
       error: () => {}
+    });
+  }
+
+  cargarHistorialEventos() {
+    this.http.get<any[]>(`${this.baseUrl}/api/eventos`).subscribe({
+      next: (rows) => {
+        if (Array.isArray(rows)) {
+          this.historialEventos.set(rows.map(r => this.mapearFilaEvento(r)));
+        }
+      },
+      error: () => {}
+    });
+  }
+
+  crearNuevoOperativo(datos: Omit<EventoOperativo, 'id' | 'estado' | 'totalAtenciones' | 'totalRojos'>) {
+    const payload = {
+      nombre: datos.nombre,
+      tipo: datos.tipo || 'Evento Masivo',
+      ciudad: datos.ciudad,
+      lugar: datos.lugar,
+      fecha: datos.fecha,
+      horario: datos.horario,
+      riesgo: datos.riesgo,
+      aforo_estimado: datos.aforoEstimado,
+      activar: true
+    };
+    this.http.post<any>(`${this.baseUrl}/api/eventos`, payload, { headers: buildSepamHeaders() }).subscribe({
+      next: (res) => {
+        if (res?.evento) {
+          const ev = this.mapearFilaEvento(res.evento);
+          this.evento.set(ev);
+          this.customizer.sincronizarTextosConEvento(ev);
+          this.atenciones.set([]);
+          this.persistirCacheLocalAtenciones([]);
+          this.cargarHistorialEventos();
+          this.cargarRecursosDesdeBackend();
+          this.mostrarNotificacion(`Nuevo operativo "${ev.nombre}" creado y activado (anterior archivado)`, 'exito');
+        }
+      },
+      error: () => this.mostrarNotificacion('Error al crear nuevo operativo', 'alerta')
+    });
+  }
+
+  activarOperativoExistente(eventoId: string) {
+    this.http.post<any>(`${this.baseUrl}/api/eventos/${eventoId}/activar`, {}, { headers: buildSepamHeaders() }).subscribe({
+      next: (res) => {
+        if (res?.evento) {
+          const ev = this.mapearFilaEvento(res.evento);
+          this.evento.set(ev);
+          this.customizer.sincronizarTextosConEvento(ev);
+          this.cargarHistorialEventos();
+          this.cargarAtencionesDesdeBackend();
+          this.mostrarNotificacion(`Operativo cambiado a: ${ev.nombre}`, 'info');
+        }
+      },
+      error: () => this.mostrarNotificacion('No se pudo activar el evento seleccionado', 'alerta')
     });
   }
 
@@ -580,14 +616,7 @@ export class EmergencyService implements OnDestroy {
         this.syncEnProgreso = false;
         if (Array.isArray(rows)) {
           const atencionesRemotas = rows.map(r => this.mapearBackendAAtencion(r));
-          // Conservar únicamente fichas que aún estén pendientes en la cola offline local
-          let idsPendientes = new Set<string>();
-          if (typeof window !== 'undefined') {
-            try {
-              const q: any[] = JSON.parse(localStorage.getItem('sepam_offline_queue') || '[]');
-              idsPendientes = new Set(q.map(x => x.id));
-            } catch {}
-          }
+          const idsPendientes = this.offlineQueue.obtenerIdsPendientes();
           const pendientesLocales = this.atenciones().filter(
             loc => idsPendientes.has(loc.id) && !atencionesRemotas.some(r => r.id === loc.id)
           );
@@ -606,18 +635,19 @@ export class EmergencyService implements OnDestroy {
     this.http.get<any[]>(`${this.baseUrl}/api/logs`).subscribe({
       next: (rows) => {
         if (Array.isArray(rows)) {
-          const logsRemotos: LogAuditoria[] = rows.map(r => ({
-            id: r.id,
-            timestamp: r.timestamp,
-            fecha: r.fecha,
-            usuario: r.usuario,
-            nombreUsuario: r.nombre_usuario || r.usuario,
-            rol: r.rol,
-            accion: r.accion,
-            detalles: r.detalles,
-            dispositivo: r.dispositivo || 'Web'
-          }));
-          this.logsAuditoria.set(logsRemotos);
+          this.logsAuditoria.set(
+            rows.map(r => ({
+              id: r.id,
+              timestamp: r.timestamp,
+              fecha: r.fecha,
+              usuario: r.usuario,
+              nombreUsuario: r.nombre_usuario || r.usuario,
+              rol: r.rol,
+              accion: r.accion,
+              detalles: r.detalles,
+              dispositivo: r.dispositivo || 'Web'
+            }))
+          );
         }
       },
       error: () => {}
@@ -626,6 +656,7 @@ export class EmergencyService implements OnDestroy {
 
   sincronizarTodoDesdeBackend() {
     this.cargarEventoDesdeBackend();
+    this.cargarHistorialEventos();
     this.cargarRecursosDesdeBackend();
     this.cargarAtencionesDesdeBackend();
     this.cargarLogsDesdeBackend();
@@ -634,11 +665,14 @@ export class EmergencyService implements OnDestroy {
   iniciarSincronizacionBackend() {
     if (typeof window === 'undefined') return;
     this.sincronizarTodoDesdeBackend();
-    if (this.intervaloSync) clearInterval(this.intervaloSync);
-    this.intervaloSync = setInterval(() => {
-      this.cargarAtencionesDesdeBackend();
-      this.cargarRecursosDesdeBackend();
-    }, 4000);
+    if (this.intervaloRespaldo) clearInterval(this.intervaloRespaldo);
+    // Con SSE conectado solo hace reconciliación ligera cada 15s; sin SSE hace fallback cada 5s
+    this.intervaloRespaldo = setInterval(() => {
+      if (!this.realtime.conectadoSSE()) {
+        this.cargarAtencionesDesdeBackend();
+        this.cargarRecursosDesdeBackend();
+      }
+    }, 5000);
   }
 
   reiniciarAtencionesOperativo() {
@@ -646,7 +680,8 @@ export class EmergencyService implements OnDestroy {
       next: () => {
         this.atenciones.set([]);
         this.persistirCacheLocalAtenciones([]);
-        this.mostrarNotificacion('Operativo reiniciado: fichas de pacientes limpiadas', 'exito');
+        this.cargarHistorialEventos();
+        this.mostrarNotificacion('Fichas del operativo actual limpiadas', 'exito');
       },
       error: () => {
         this.mostrarNotificacion('Error al reiniciar atenciones en servidor', 'alerta');
@@ -659,15 +694,12 @@ export class EmergencyService implements OnDestroy {
       const audioCtx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
-
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
       gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
-
       osc.connect(gain);
       gain.connect(audioCtx.destination);
-
       osc.start();
       osc.stop(audioCtx.currentTime + duration);
     } catch {}
@@ -678,24 +710,24 @@ export class EmergencyService implements OnDestroy {
   agregarParamedico(nuevo: Omit<Paramedico, 'id'>) {
     const id = `param-${Date.now().toString(36)}`;
     const p: Paramedico = { ...nuevo, id };
-    this.personal.update(list => [...list, p]);
+    this.personal.update(list => [...list, { ...p, passwordTemporal: '••••••••' }]);
     this.http.post(`${this.baseUrl}/api/personal`, p, { headers: buildSepamHeaders() }).subscribe({ error: () => {} });
-    this.mostrarNotificacion(`Brigadista ${p.nombre} guardado en servidor (${p.usuario})`, 'exito');
+    this.mostrarNotificacion(`Brigadista ${p.nombre} cifrado y guardado (${p.usuario})`, 'exito');
   }
 
   editarParamedico(id: string, cambios: Partial<Paramedico>) {
-    let actualizado: Paramedico | undefined;
+    let payloadEnvio: Paramedico | undefined;
     this.personal.update(list =>
       list.map(p => {
         if (p.id === id) {
-          actualizado = { ...p, ...cambios };
-          return actualizado;
+          payloadEnvio = { ...p, ...cambios };
+          return { ...payloadEnvio, passwordTemporal: '••••••••' };
         }
         return p;
       })
     );
-    if (actualizado) {
-      this.http.post(`${this.baseUrl}/api/personal`, actualizado, { headers: buildSepamHeaders() }).subscribe({ error: () => {} });
+    if (payloadEnvio) {
+      this.http.post(`${this.baseUrl}/api/personal`, payloadEnvio, { headers: buildSepamHeaders() }).subscribe({ error: () => {} });
     }
     this.mostrarNotificacion('Brigadista actualizado correctamente', 'info');
   }
@@ -708,13 +740,7 @@ export class EmergencyService implements OnDestroy {
 
   agregarSector(nuevo: Omit<Sector, 'id' | 'personalAsignado' | 'totalAtenciones' | 'alertasActivas'>) {
     const id = `sec-${Date.now().toString(36)}`;
-    const sec: Sector = {
-      ...nuevo,
-      id,
-      personalAsignado: [],
-      totalAtenciones: 0,
-      alertasActivas: 0
-    };
+    const sec: Sector = { ...nuevo, id, personalAsignado: [], totalAtenciones: 0, alertasActivas: 0 };
     this.sectoresBase.update(list => [...list, sec]);
     this.http.post(
       `${this.baseUrl}/api/sectores`,
@@ -814,9 +840,9 @@ export class EmergencyService implements OnDestroy {
   }
 
   importarParamedicos(lista: Paramedico[]) {
-    this.personal.update(prev => [...prev, ...lista]);
+    this.personal.update(prev => [...prev, ...lista.map(p => ({ ...p, passwordTemporal: '••••••••' }))]);
     this.http.post(`${this.baseUrl}/api/personal/lote`, lista, { headers: buildSepamHeaders() }).subscribe({ error: () => {} });
-    this.mostrarNotificacion(`Se importaron ${lista.length} brigadistas al servidor`, 'exito');
+    this.mostrarNotificacion(`Se importaron ${lista.length} brigadistas cifrados al servidor`, 'exito');
   }
 
   importarAmbulancias(lista: Ambulancia[]) {
@@ -835,11 +861,25 @@ export class EmergencyService implements OnDestroy {
     this.evento.update(e => ({ ...e, ...datos }));
     const ev = this.evento();
     this.customizer.sincronizarTextosConEvento(ev);
-    this.guardarEventoEnBackend(ev);
-    this.mostrarNotificacion('Datos del evento masivo actualizados en servidor', 'exito');
+    const payload = {
+      id: ev.id,
+      nombre: ev.nombre,
+      tipo: ev.tipo,
+      ciudad: ev.ciudad,
+      lugar: ev.lugar,
+      fecha: ev.fecha,
+      horario: ev.horario,
+      riesgo: ev.riesgo,
+      aforo_estimado: ev.aforoEstimado
+    };
+    this.http.post(`${this.baseUrl}/api/evento`, payload, { headers: buildSepamHeaders() }).subscribe({
+      next: () => this.cargarHistorialEventos(),
+      error: () => {}
+    });
+    this.mostrarNotificacion('Datos del operativo actualizados en servidor', 'exito');
   }
 
-  // ==================== FLUJO DE CAMPO, ACV Y AMBULANCIA ====================
+  // ==================== FLUJO CLÍNICO CAMPO → ACV → AMBULANCIA ====================
 
   iniciarAtencion(
     motivo: MotivoAtencion,
@@ -852,6 +892,7 @@ export class EmergencyService implements OnDestroy {
       genero?: 'M' | 'F' | 'OTRO';
       medicamentos?: string;
       triageInicial?: TriageColor;
+      criterioStart?: string;
     }
   ): Atencion {
     const param = this.paramedicoActivo();
@@ -875,6 +916,7 @@ export class EmergencyService implements OnDestroy {
       horaInicio: horaFormateada,
       triage: datosPaciente?.triageInicial || 'VERDE',
       triageHora: datosPaciente?.triageInicial ? horaFormateada : undefined,
+      criterioStart: datosPaciente?.criterioStart,
       cedula: datosPaciente?.cedula,
       nombresPaciente: datosPaciente?.nombres,
       apellidosPaciente: datosPaciente?.apellidos,
@@ -887,7 +929,7 @@ export class EmergencyService implements OnDestroy {
     this.atenciones.update(list => [nuevaAtencion, ...list]);
     this.guardarAtencionEnBackend(nuevaAtencion);
     this.playTacticalAlertTone(nuevaAtencion.triage === 'ROJO' ? 1150 : 800, 0.22);
-    this.mostrarNotificacion(`Nueva atención ${nuevoId} enviada al Mando Central`, 'alerta');
+    this.mostrarNotificacion(`Nueva atención ${nuevoId} enviada en tiempo real`, 'alerta');
 
     return nuevaAtencion;
   }
@@ -977,7 +1019,7 @@ export class EmergencyService implements OnDestroy {
     this.mostrarNotificacion(`Paciente ${atencionId} recibido en ACV. Listo para Triage START.`, 'info');
   }
 
-  clasificarTriage(atencionId: string, color: TriageColor, evaluador: string) {
+  clasificarTriage(atencionId: string, color: TriageColor, evaluador: string, criterioStart?: string) {
     const hora = horaActual24h(false);
 
     this.atenciones.update(list =>
@@ -988,6 +1030,7 @@ export class EmergencyService implements OnDestroy {
               triage: color,
               triageHora: hora,
               triageEvaluador: evaluador,
+              criterioStart: criterioStart || a.criterioStart,
               estado: 'EN_SALA_ESPERA'
             }
           : a
@@ -1037,6 +1080,7 @@ export class EmergencyService implements OnDestroy {
                     ? 'ALTA_ACV'
                     : 'TRASLADO_AMBULANCIA',
               horaResolucionACV: hora,
+              horaDespachoAmbulancia: resolucion === 'TRASLADO_AMBULANCIA' ? hora : a.horaDespachoAmbulancia,
               signosVitales: { ...signos },
               anamnesis,
               diagnostico,
@@ -1055,6 +1099,7 @@ export class EmergencyService implements OnDestroy {
 
   derivarDirectoAmbulancia(atencionId: string, ambulanciaId: string) {
     const amb = this.ambulancias().find(a => a.id === ambulanciaId);
+    const hora = horaActual24h(false);
     this.atenciones.update(list =>
       list.map(a =>
         a.id === atencionId
@@ -1063,7 +1108,8 @@ export class EmergencyService implements OnDestroy {
               estado: 'TRASLADO_AMBULANCIA',
               triage: a.triage === 'VERDE' ? 'ROJO' : (a.triage || 'ROJO'),
               ambulanciaId,
-              ambulanciaCodigo: amb?.codigo
+              ambulanciaCodigo: amb?.codigo,
+              horaDespachoAmbulancia: hora
             }
           : a
       )
@@ -1106,7 +1152,12 @@ export class EmergencyService implements OnDestroy {
     hojaAtencion: string,
     casaSalud: string,
     medicoReceptor: string,
-    observaciones: string
+    observaciones: string,
+    datosMsp002?: {
+      signosVitales?: SignosVitales;
+      alergiasAntecedentes?: string;
+      firmaMedicoBase64?: string;
+    }
   ) {
     const hora = horaActual24h(false);
 
@@ -1121,7 +1172,10 @@ export class EmergencyService implements OnDestroy {
               casaSaludDestino: resolucion === 'TRASLADO_HOSPITAL' ? casaSalud : undefined,
               medicoReceptorHospital: resolucion === 'TRASLADO_HOSPITAL' ? medicoReceptor : undefined,
               horaEntregaHospital: hora,
-              observacionesAmbulancia: observaciones
+              observacionesAmbulancia: observaciones,
+              alergiasAntecedentes: datosMsp002?.alergiasAntecedentes || a.alergiasAntecedentes,
+              firmaMedicoBase64: datosMsp002?.firmaMedicoBase64 || a.firmaMedicoBase64,
+              signosVitales: datosMsp002?.signosVitales ? { ...a.signosVitales, ...datosMsp002.signosVitales } : a.signosVitales
             }
           : a
       )
@@ -1133,7 +1187,7 @@ export class EmergencyService implements OnDestroy {
     const msj =
       resolucion === 'ALTA_AMBULATORIA'
         ? `Alta ambulatoria emitida en unidad móvil para ${atencionId}`
-        : `Traslado hospitalario completado: ${atencionId} entregado en ${casaSalud}`;
+        : `Formulario MSP-002 cerrado: ${atencionId} entregado en ${casaSalud}`;
     this.mostrarNotificacion(msj, 'exito');
   }
 
@@ -1167,7 +1221,7 @@ export class EmergencyService implements OnDestroy {
     }
   }
 
-  registrarLog(accion: LogAuditoria['accion'], detalles: string) {
+  registrarLog(accion: string, detalles: string) {
     const timestamp = horaActual24h(true);
     const fecha = fechaActualDMY();
     const u = this.usuarioSesion();

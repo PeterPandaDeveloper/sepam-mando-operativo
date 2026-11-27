@@ -1,9 +1,9 @@
 import re
 import sqlite3
 import duckdb
-import os
 import pandas as pd
-from database import DB_PATH
+from typing import Optional
+from database import get_db_path, get_connection, obtener_evento_activo_id
 
 
 def normalizar_hora_bloque(ts: str) -> str:
@@ -25,11 +25,18 @@ def normalizar_hora_bloque(ts: str) -> str:
     return f"{hora:02d}:00"
 
 
+def _resolver_evento_id(evento_id: Optional[str] = None) -> str:
+    if evento_id:
+        return evento_id
+    conn = get_connection()
+    ev_id = obtener_evento_activo_id(conn.cursor())
+    conn.close()
+    return ev_id
+
+
 def get_duckdb_connection():
-    """
-    Crea una sesión DuckDB en memoria conectada directamente al archivo SQLite.
-    Permite consultas analíticas columnares a velocidad C con fallback offline transparente.
-    """
+    """Sesión DuckDB conectada al archivo SQLite activo con fallback offline garantizado."""
+    db_path = get_db_path()
     con = duckdb.connect()
     extension_cargada = False
 
@@ -45,26 +52,24 @@ def get_duckdb_connection():
             extension_cargada = False
 
     if extension_cargada:
-        safe_db_path = DB_PATH.replace("\\", "/").replace("'", "''")
+        safe_db_path = db_path.replace("\\", "/").replace("'", "''")
         con.execute(f"ATTACH '{safe_db_path}' AS sepam (TYPE SQLITE);")
     else:
-        try:
-            sq_conn = sqlite3.connect(DB_PATH)
-            df_atenciones = pd.read_sql("SELECT * FROM atenciones", sq_conn)
-            df_logs = pd.read_sql("SELECT * FROM logs_auditoria", sq_conn)
-            sq_conn.close()
-            con.execute("CREATE SCHEMA IF NOT EXISTS sepam;")
-            con.register("df_atenciones_temp", df_atenciones)
-            con.register("df_logs_temp", df_logs)
-            con.execute("CREATE OR REPLACE VIEW sepam.atenciones AS SELECT * FROM df_atenciones_temp;")
-            con.execute("CREATE OR REPLACE VIEW sepam.logs_auditoria AS SELECT * FROM df_logs_temp;")
-        except Exception as e:
-            print(f"Error en fallback offline DuckDB: {e}")
+        sq_conn = sqlite3.connect(db_path)
+        df_atenciones = pd.read_sql("SELECT * FROM atenciones", sq_conn)
+        df_logs = pd.read_sql("SELECT * FROM logs_auditoria", sq_conn)
+        sq_conn.close()
+        con.execute("CREATE SCHEMA IF NOT EXISTS sepam;")
+        con.register("df_atenciones_temp", df_atenciones)
+        con.register("df_logs_temp", df_logs)
+        con.execute("CREATE OR REPLACE VIEW sepam.atenciones AS SELECT * FROM df_atenciones_temp;")
+        con.execute("CREATE OR REPLACE VIEW sepam.logs_auditoria AS SELECT * FROM df_logs_temp;")
 
     return con
 
 
-def obtener_resumen_operativo():
+def obtener_resumen_operativo(evento_id: Optional[str] = None):
+    ev_id = _resolver_evento_id(evento_id)
     con = get_duckdb_connection()
     try:
         triage_stats = con.execute("""
@@ -78,8 +83,9 @@ def obtener_resumen_operativo():
                 COUNT(CASE WHEN derivacion = 'ALTA' THEN 1 END) as altas_en_sitio,
                 COUNT(CASE WHEN derivacion = 'ACV' THEN 1 END) as derivados_acv,
                 COALESCE(ROUND(AVG(NULLIF(paciente_edad, 0)), 1), 0) as edad_promedio
-            FROM sepam.atenciones;
-        """).df().to_dict(orient="records")[0]
+            FROM sepam.atenciones
+            WHERE evento_id = ?;
+        """, [ev_id]).df().to_dict(orient="records")[0]
 
         sectores = con.execute("""
             SELECT 
@@ -87,14 +93,16 @@ def obtener_resumen_operativo():
                 COUNT(*) as atenciones,
                 COUNT(CASE WHEN triage_color = 'ROJO' THEN 1 END) as criticos
             FROM sepam.atenciones
+            WHERE evento_id = ?
             GROUP BY COALESCE(NULLIF(sector_nombre, ''), 'ZONA GENERAL')
             ORDER BY atenciones DESC;
-        """).df().to_dict(orient="records")
+        """, [ev_id]).df().to_dict(orient="records")
 
         df_raw_horas = con.execute("""
             SELECT timestamp, triage_color
-            FROM sepam.atenciones;
-        """).df()
+            FROM sepam.atenciones
+            WHERE evento_id = ?;
+        """, [ev_id]).df()
 
         curva_horaria = []
         if not df_raw_horas.empty:
@@ -115,6 +123,7 @@ def obtener_resumen_operativo():
         total_logs = con.execute("SELECT COUNT(*) FROM sepam.logs_auditoria;").fetchone()[0]
 
         return {
+            "evento_id": ev_id,
             "triage": triage_stats,
             "sectores": sectores,
             "curva_horaria": curva_horaria,
@@ -124,8 +133,9 @@ def obtener_resumen_operativo():
         con.close()
 
 
-def generar_reporte_excel(ruta_destino: str):
-    """Genera un archivo Excel profesional multi-hoja usando DuckDB y Pandas"""
+def generar_reporte_excel(ruta_destino: str, evento_id: Optional[str] = None):
+    """Genera un archivo Excel profesional multi-hoja filtrado por evento usando DuckDB y Pandas."""
+    ev_id = _resolver_evento_id(evento_id)
     con = get_duckdb_connection()
     try:
         df_atenciones = con.execute("""
@@ -145,8 +155,9 @@ def generar_reporte_excel(ruta_destino: str):
                 hospital as 'HOSPITAL RECEPTOR',
                 detalles_json as 'DETALLES CLÍNICOS'
             FROM sepam.atenciones
+            WHERE evento_id = ?
             ORDER BY timestamp DESC;
-        """).df()
+        """, [ev_id]).df()
 
         df_logs = con.execute("""
             SELECT 
@@ -166,11 +177,12 @@ def generar_reporte_excel(ruta_destino: str):
             SELECT 
                 triage_color as 'CLASIFICACIÓN TRIAGE',
                 COUNT(*) as 'TOTAL PACIENTES',
-                COALESCE(ROUND(COUNT(*) * 100.0 / NULLIF((SELECT COUNT(*) FROM sepam.atenciones), 0), 1), 0.0) || '%' as 'PORCENTAJE'
+                COALESCE(ROUND(COUNT(*) * 100.0 / NULLIF((SELECT COUNT(*) FROM sepam.atenciones WHERE evento_id = ?), 0), 1), 0.0) || '%' as 'PORCENTAJE'
             FROM sepam.atenciones
+            WHERE evento_id = ?
             GROUP BY triage_color
             ORDER BY COUNT(*) DESC;
-        """).df()
+        """, [ev_id, ev_id]).df()
 
         with pd.ExcelWriter(ruta_destino, engine='openpyxl') as writer:
             df_resumen.to_excel(writer, sheet_name='Resumen General Triage', index=False)
@@ -182,10 +194,14 @@ def generar_reporte_excel(ruta_destino: str):
         con.close()
 
 
-def generar_reporte_csv(ruta_destino: str):
+def generar_reporte_csv(ruta_destino: str, evento_id: Optional[str] = None):
+    ev_id = _resolver_evento_id(evento_id)
     con = get_duckdb_connection()
     try:
-        df = con.execute("SELECT * FROM sepam.atenciones ORDER BY timestamp DESC;").df()
+        df = con.execute(
+            "SELECT * FROM sepam.atenciones WHERE evento_id = ? ORDER BY timestamp DESC;",
+            [ev_id]
+        ).df()
         df.to_csv(ruta_destino, index=False, encoding='utf-8-sig')
         return ruta_destino
     finally:

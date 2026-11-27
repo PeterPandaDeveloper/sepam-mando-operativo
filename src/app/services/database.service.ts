@@ -1,8 +1,11 @@
 import { Injectable, signal, inject, OnDestroy } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { Subscription } from 'rxjs';
 import { resolveApiBaseUrl, buildSepamHeaders } from './api-config.util';
+import { RealtimeStreamService } from './realtime-stream.service';
 
 export interface DuckDBResumen {
+  evento_id?: string;
   triage: {
     total_atenciones: number;
     rojos: number;
@@ -44,13 +47,17 @@ export interface RedisAlerta {
 
 export interface EstadoBackend {
   status: string;
+  version?: string;
+  evento_activo_id?: string;
   evento_activo: string;
   total_atenciones: number;
   total_logs: number;
+  clientes_sse?: number;
   motores?: {
     oltp: string;
     olap: string;
     nosql: string;
+    realtime?: string;
   };
   redis?: {
     estado: string;
@@ -67,6 +74,7 @@ export interface EstadoBackend {
 })
 export class DatabaseService implements OnDestroy {
   private http = inject(HttpClient);
+  private stream = inject(RealtimeStreamService);
 
   private get baseUrl(): string {
     return resolveApiBaseUrl();
@@ -88,18 +96,45 @@ export class DatabaseService implements OnDestroy {
   alertaActiva = signal<RedisAlerta | null>(null);
   private lastAlertId: string | null = null;
   private primeraCargaAlertas = true;
-  private intervaloPolling: any = null;
-  private fallosConsecutivos = 0;
+  private intervaloRespaldo: any = null;
+  private streamSub?: Subscription;
 
   constructor() {
     this.verificarConexion();
-    this.iniciarMonitorAlertas();
+    this.consultarAlertasRedis();
+
+    // Recepción instantánea (<20ms) vía SSE sin polling agresivo
+    this.streamSub = this.stream.eventos$.subscribe(ev => {
+      this.conectado.set(true);
+      if (ev.event === 'alerta_critica' && ev.data) {
+        const alerta = ev.data as RedisAlerta;
+        if (this.lastAlertId !== alerta.id) {
+          this.lastAlertId = alerta.id;
+          this.alertaActiva.set(alerta);
+          this.alertasRecientes.update(prev => [alerta, ...prev.slice(0, 14)]);
+          this.reproducirChimeAlerta();
+        }
+      } else if (ev.event === 'atencion_actualizada' || ev.event === 'evento_cambiado') {
+        this.cargarResumenDuckDB();
+      }
+    });
+
+    // Heartbeat ligero de respaldo cada 20s si el proxy corta SSE
+    if (typeof window !== 'undefined') {
+      this.intervaloRespaldo = setInterval(() => {
+        if (!this.stream.conectadoSSE()) {
+          this.verificarConexion();
+          this.consultarAlertasRedis();
+        }
+      }, 20000);
+    }
   }
 
   ngOnDestroy() {
-    if (this.intervaloPolling) {
-      clearInterval(this.intervaloPolling);
-      this.intervaloPolling = null;
+    this.streamSub?.unsubscribe();
+    if (this.intervaloRespaldo) {
+      clearInterval(this.intervaloRespaldo);
+      this.intervaloRespaldo = null;
     }
   }
 
@@ -108,7 +143,6 @@ export class DatabaseService implements OnDestroy {
       next: (res) => {
         if (res.status === 'ONLINE') {
           this.conectado.set(true);
-          this.fallosConsecutivos = 0;
           if (res.motores) {
             this.motoresInfo.set(res.motores);
           }
@@ -126,9 +160,10 @@ export class DatabaseService implements OnDestroy {
     });
   }
 
-  cargarResumenDuckDB() {
+  cargarResumenDuckDB(eventoId?: string) {
     this.cargando.set(true);
-    this.http.get<DuckDBResumen>(`${this.baseUrl}/api/analitica/resumen`).subscribe({
+    const qs = eventoId ? `?evento_id=${encodeURIComponent(eventoId)}` : '';
+    this.http.get<DuckDBResumen>(`${this.baseUrl}/api/analitica/resumen${qs}`).subscribe({
       next: (data) => {
         this.resumenAnalitico.set(data);
         this.cargando.set(false);
@@ -139,26 +174,9 @@ export class DatabaseService implements OnDestroy {
     });
   }
 
-  iniciarMonitorAlertas() {
-    if (typeof window === 'undefined') return;
-    if (this.intervaloPolling) clearInterval(this.intervaloPolling);
-    this.consultarAlertasRedis();
-    this.intervaloPolling = setInterval(() => {
-      if (this.fallosConsecutivos > 4 && !this.conectado()) {
-        this.fallosConsecutivos++;
-        if (this.fallosConsecutivos % 5 === 0) {
-          this.verificarConexion();
-        }
-        return;
-      }
-      this.consultarAlertasRedis();
-    }, 4000);
-  }
-
   consultarAlertasRedis() {
     this.http.get<RedisAlerta[]>(`${this.baseUrl}/api/alertas/recientes?limite=10`).subscribe({
       next: (alertas) => {
-        this.fallosConsecutivos = 0;
         this.conectado.set(true);
         this.alertasRecientes.set(alertas || []);
         if (alertas && alertas.length > 0) {
@@ -175,9 +193,7 @@ export class DatabaseService implements OnDestroy {
           this.primeraCargaAlertas = false;
         }
       },
-      error: () => {
-        this.fallosConsecutivos++;
-      }
+      error: () => {}
     });
   }
 
@@ -213,11 +229,13 @@ export class DatabaseService implements OnDestroy {
     } catch {}
   }
 
-  descargarExcel() {
-    window.open(`${this.baseUrl}/api/reportes/excel`, '_blank');
+  descargarExcel(eventoId?: string) {
+    const qs = eventoId ? `?evento_id=${encodeURIComponent(eventoId)}` : '';
+    window.open(`${this.baseUrl}/api/reportes/excel${qs}`, '_blank');
   }
 
-  descargarCSV() {
-    window.open(`${this.baseUrl}/api/reportes/csv`, '_blank');
+  descargarCSV(eventoId?: string) {
+    const qs = eventoId ? `?evento_id=${encodeURIComponent(eventoId)}` : '';
+    window.open(`${this.baseUrl}/api/reportes/csv${qs}`, '_blank');
   }
 }

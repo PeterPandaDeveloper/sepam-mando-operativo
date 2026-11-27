@@ -2,6 +2,7 @@ import { Component, inject, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { NetworkService } from '../../services/network.service';
 import { EmergencyService } from '../../services/emergency.service';
+import { UiStateService } from '../../services/ui-state.service';
 
 @Component({
   selector: 'app-network-modal',
@@ -194,6 +195,7 @@ import { EmergencyService } from '../../services/emergency.service';
 export class NetworkModalComponent implements OnInit {
   network = inject(NetworkService);
   emergency = inject(EmergencyService);
+  private ui = inject(UiStateService);
 
   ngOnInit() {
     this.network.actualizarDiagnosticoRed();
@@ -204,6 +206,6 @@ export class NetworkModalComponent implements OnInit {
   }
 
   cerrar() {
-    window.dispatchEvent(new CustomEvent('cerrar-modal-red'));
+    this.ui.cerrarModalRed();
   }
 }

@@ -45,9 +45,12 @@ Thumbs.db
 
 # Python & Build artifacts
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *$py.class
+.env
 *.env
+!.env.example
 .venv/
 venv/
 ENV/

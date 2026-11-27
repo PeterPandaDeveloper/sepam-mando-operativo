@@ -1,3 +1,5 @@
+import os
+import time
 import json
 import logging
 from typing import Dict, Any, List, Optional
@@ -13,23 +15,29 @@ except ImportError:
     logger.warning("Libreria 'redis' no instalada. Redis estara deshabilitado.")
 
 class RedisService:
+    RECONNECT_COOLDOWN_SECONDS = 15.0
+
     def __init__(self, host: str = "127.0.0.1", port: int = 6379, db: int = 0):
         self.host = host
         self.port = port
         self.db = db
         self.client: Optional[Any] = None
+        self._last_attempt_ts: float = 0.0
         self._conectar()
 
     def _conectar(self):
-        if not REDIS_AVAILABLE:
+        if not REDIS_AVAILABLE or os.getenv("SEPAM_DISABLE_REDIS", "").strip() == "1":
+            self.client = None
             return
+        self._last_attempt_ts = time.monotonic()
         try:
             self.client = redis.Redis(
                 host=self.host,
                 port=self.port,
                 db=self.db,
                 decode_responses=True,
-                socket_connect_timeout=2.0
+                socket_connect_timeout=0.4,
+                socket_timeout=0.5
             )
             self.client.ping()
             logger.info("Conectado exitosamente a Redis en %s:%s", self.host, self.port)
@@ -38,13 +46,19 @@ class RedisService:
             self.client = None
 
     def is_online(self) -> bool:
+        if os.getenv("SEPAM_DISABLE_REDIS", "").strip() == "1":
+            return False
         if not self.client:
+            if (time.monotonic() - self._last_attempt_ts) < self.RECONNECT_COOLDOWN_SECONDS:
+                return False
             self._conectar()
         if not self.client:
             return False
         try:
             return bool(self.client.ping())
         except Exception:
+            self.client = None
+            self._last_attempt_ts = time.monotonic()
             return False
 
     def get_info(self) -> Dict[str, Any]:

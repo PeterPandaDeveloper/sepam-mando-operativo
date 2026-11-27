@@ -1,4 +1,4 @@
-import { Component, inject, signal, OnInit, OnDestroy } from '@angular/core';
+import { Component, inject, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterOutlet, NavigationEnd } from '@angular/router';
 import { filter, Subscription } from 'rxjs';
@@ -11,8 +11,9 @@ import { AccessGuardModalComponent } from './components/access-guard-modal/acces
 import { EmergencyService } from './services/emergency.service';
 import { CustomizerService } from './services/customizer.service';
 import { AccessAuthService } from './services/access-auth.service';
+import { UiStateService, VistaOperativa } from './services/ui-state.service';
 
-export type VistaOperativa = 'dashboard' | 'movil' | 'acv' | 'ambulancia' | 'admin';
+export type { VistaOperativa };
 
 @Component({
   selector: 'app-root',
@@ -34,36 +35,17 @@ export class App implements OnInit, OnDestroy {
   emergency = inject(EmergencyService);
   customizer = inject(CustomizerService);
   auth = inject(AccessAuthService);
+  ui = inject(UiStateService);
   private router = inject(Router);
 
-  vistaActiva = signal<VistaOperativa>('dashboard');
-  mostrarModalReporte = signal(false);
-  mostrarModalLogin = signal(false);
-  mostrarModalRed = signal(false);
+  vistaActiva = this.ui.vistaActiva;
+  mostrarModalReporte = this.ui.modalReporteAbierto;
+  mostrarModalLogin = this.ui.modalLoginAbierto;
+  mostrarModalRed = this.ui.modalRedAbierto;
 
   private routerSub?: Subscription;
 
-  private listenerCambiarVista = (e: Event) => {
-    const detail = (e as CustomEvent).detail as VistaOperativa;
-    this.navegarAVista(detail);
-  };
-
-  private listenerAbrirReporte = () => this.mostrarModalReporte.set(true);
-  private listenerCerrarReporte = () => this.mostrarModalReporte.set(false);
-  private listenerAbrirLogin = () => this.mostrarModalLogin.set(true);
-  private listenerCerrarLogin = () => this.mostrarModalLogin.set(false);
-  private listenerAbrirRed = () => this.mostrarModalRed.set(true);
-  private listenerCerrarRed = () => this.mostrarModalRed.set(false);
-
   ngOnInit() {
-    window.addEventListener('cambiar-vista', this.listenerCambiarVista);
-    window.addEventListener('abrir-modal-reporte', this.listenerAbrirReporte);
-    window.addEventListener('cerrar-modal-reporte', this.listenerCerrarReporte);
-    window.addEventListener('abrir-modal-login', this.listenerAbrirLogin);
-    window.addEventListener('cerrar-modal-login', this.listenerCerrarLogin);
-    window.addEventListener('abrir-modal-red', this.listenerAbrirRed);
-    window.addEventListener('cerrar-modal-red', this.listenerCerrarRed);
-
     this.sincronizarVistaConUrl(this.router.url);
 
     this.routerSub = this.router.events
@@ -84,29 +66,18 @@ export class App implements OnInit, OnDestroy {
     const limpio = (url.split('?')[0].replace(/^\/+/, '') || 'dashboard') as VistaOperativa;
     if (['dashboard', 'movil', 'acv', 'ambulancia', 'admin'].includes(limpio)) {
       if (this.auth.esModoApkBrigadista() && (limpio === 'dashboard' || limpio === 'admin')) {
-        this.router.navigate(['/movil'], { queryParamsHandling: 'preserve' });
+        this.ui.navegarAVista('movil', true);
         return;
       }
-      this.vistaActiva.set(limpio);
+      this.ui.vistaActiva.set(limpio);
     }
   }
 
   navegarAVista(vista: VistaOperativa) {
-    if (this.auth.esModoApkBrigadista() && (vista === 'dashboard' || vista === 'admin')) {
-      vista = 'movil';
-    }
-    this.vistaActiva.set(vista);
-    this.router.navigate(['/' + vista], { queryParamsHandling: 'preserve' });
+    this.ui.navegarAVista(vista, this.auth.esModoApkBrigadista());
   }
 
   ngOnDestroy() {
     this.routerSub?.unsubscribe();
-    window.removeEventListener('cambiar-vista', this.listenerCambiarVista);
-    window.removeEventListener('abrir-modal-reporte', this.listenerAbrirReporte);
-    window.removeEventListener('cerrar-modal-reporte', this.listenerCerrarReporte);
-    window.removeEventListener('abrir-modal-login', this.listenerAbrirLogin);
-    window.removeEventListener('cerrar-modal-login', this.listenerCerrarLogin);
-    window.removeEventListener('abrir-modal-red', this.listenerAbrirRed);
-    window.removeEventListener('cerrar-modal-red', this.listenerCerrarRed);
   }
 }

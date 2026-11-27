@@ -8,6 +8,7 @@ import {
   TriageColor,
   Atencion
 } from '../../models/emergency.model';
+import { validarCedulaEcuatoriana, evaluarAlgoritmoSTART } from '../../utils/clinical.util';
 
 @Component({
   selector: 'app-paramedic-mobile',
@@ -206,36 +207,103 @@ import {
                   }
                 </div>
 
-                <!-- SELECTOR RÁPIDO TRIAGE START EN CAMPO (1 PULGAR) -->
-                <div class="bg-white p-3 rounded-xl border border-[#d2dfd8] space-y-2">
-                  <label class="block text-[10px] uppercase font-black text-[#07483b]">
-                    Prioridad Triage Inicial (Método START):
-                  </label>
+                <!-- SELECTOR RÁPIDO + ASISTENTE CLÍNICO GUIADO TRIAGE START -->
+                <div class="bg-white p-3.5 rounded-xl border border-[#d2dfd8] space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <label class="block text-[10px] uppercase font-black text-[#07483b]">
+                      Prioridad Triage START:
+                    </label>
+                    <button
+                      type="button"
+                      (click)="modoAsistenteStart.set(!modoAsistenteStart())"
+                      class="px-2.5 py-1 rounded-lg text-[10px] font-black cursor-pointer border transition-all"
+                      [ngClass]="modoAsistenteStart() ? 'bg-[#07483b] text-white border-[#07483b]' : 'bg-amber-50 text-amber-950 border-amber-300'"
+                    >
+                      {{ modoAsistenteStart() ? '✓ Asistente START Activo' : '⚡ Calcular con Asistente START' }}
+                    </button>
+                  </div>
+
+                  @if (modoAsistenteStart()) {
+                    <div class="bg-[#f5f4ed] border border-[#07483b]/30 rounded-xl p-3 space-y-2 text-[11px] animate-fadeIn">
+                      <div class="flex items-center justify-between">
+                        <span class="font-bold text-[#0d2822]">1. ¿El paciente camina solo?</span>
+                        <div class="flex gap-1">
+                          <button type="button" (click)="actualizarStart('camina', true)" [class.bg-emerald-600]="startCamina()" [class.text-white]="startCamina()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">Sí</button>
+                          <button type="button" (click)="actualizarStart('camina', false)" [class.bg-slate-800]="!startCamina()" [class.text-white]="!startCamina()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">No</button>
+                        </div>
+                      </div>
+
+                      @if (!startCamina()) {
+                        <div class="flex items-center justify-between border-t border-[#d2dfd8] pt-1.5">
+                          <span class="font-bold text-[#0d2822]">2. ¿Respira tras abrir vía aérea?</span>
+                          <div class="flex gap-1">
+                            <button type="button" (click)="actualizarStart('respira', true)" [class.bg-emerald-600]="startRespira()" [class.text-white]="startRespira()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">Sí</button>
+                            <button type="button" (click)="actualizarStart('respira', false)" [class.bg-slate-900]="!startRespira()" [class.text-white]="!startRespira()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">No</button>
+                          </div>
+                        </div>
+
+                        @if (startRespira()) {
+                          <div class="flex items-center justify-between border-t border-[#d2dfd8] pt-1.5">
+                            <span class="font-bold text-[#0d2822]">3. ¿Respira entre 10 y 30 rpm?</span>
+                            <div class="flex gap-1">
+                              <button type="button" (click)="actualizarStart('frNormal', true)" [class.bg-emerald-600]="startFrNormal()" [class.text-white]="startFrNormal()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">Normal</button>
+                              <button type="button" (click)="actualizarStart('frNormal', false)" [class.bg-red-600]="!startFrNormal()" [class.text-white]="!startFrNormal()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">&gt;30 / &lt;10</button>
+                            </div>
+                          </div>
+
+                          @if (startFrNormal()) {
+                            <div class="flex items-center justify-between border-t border-[#d2dfd8] pt-1.5">
+                              <span class="font-bold text-[#0d2822]">4. ¿Pulso radial / Capilar ≤ 2s?</span>
+                              <div class="flex gap-1">
+                                <button type="button" (click)="actualizarStart('pulso', true)" [class.bg-emerald-600]="startPulso()" [class.text-white]="startPulso()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">Sí</button>
+                                <button type="button" (click)="actualizarStart('pulso', false)" [class.bg-red-600]="!startPulso()" [class.text-white]="!startPulso()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">Ausente</button>
+                              </div>
+                            </div>
+
+                            @if (startPulso()) {
+                              <div class="flex items-center justify-between border-t border-[#d2dfd8] pt-1.5">
+                                <span class="font-bold text-[#0d2822]">5. ¿Obedece órdenes sencillas?</span>
+                                <div class="flex gap-1">
+                                  <button type="button" (click)="actualizarStart('ordenes', true)" [class.bg-amber-500]="startOrdenes()" [class.text-black]="startOrdenes()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">Sí</button>
+                                  <button type="button" (click)="actualizarStart('ordenes', false)" [class.bg-red-600]="!startOrdenes()" [class.text-white]="!startOrdenes()" class="px-2.5 py-1 rounded bg-white border border-[#d2dfd8] font-black cursor-pointer">No</button>
+                                </div>
+                              </div>
+                            }
+                          }
+                        }
+                      }
+
+                      <div class="text-[10px] font-mono font-bold text-[#07483b] bg-white px-2.5 py-1.5 rounded-lg border border-[#d2dfd8]">
+                        {{ criterioStartCalculado() }}
+                      </div>
+                    </div>
+                  }
+
                   <div class="grid grid-cols-4 gap-1.5">
                     <button
                       type="button"
-                      (click)="triageSeleccionado = 'VERDE'"
+                      (click)="triageSeleccionado = 'VERDE'; criterioManual()"
                       [class.ring-2]="triageSeleccionado === 'VERDE'"
                       class="py-2 px-1 rounded-lg bg-emerald-600 text-white text-[10px] font-black uppercase cursor-pointer ring-slate-900 transition-all"
                       [class.opacity-45]="triageSeleccionado !== 'VERDE'"
                     >Verde</button>
                     <button
                       type="button"
-                      (click)="triageSeleccionado = 'AMARILLO'"
+                      (click)="triageSeleccionado = 'AMARILLO'; criterioManual()"
                       [class.ring-2]="triageSeleccionado === 'AMARILLO'"
                       class="py-2 px-1 rounded-lg bg-amber-400 text-black text-[10px] font-black uppercase cursor-pointer ring-slate-900 transition-all"
                       [class.opacity-45]="triageSeleccionado !== 'AMARILLO'"
                     >Amarillo</button>
                     <button
                       type="button"
-                      (click)="triageSeleccionado = 'ROJO'"
+                      (click)="triageSeleccionado = 'ROJO'; criterioManual()"
                       [class.ring-2]="triageSeleccionado === 'ROJO'"
                       class="py-2 px-1 rounded-lg bg-red-600 text-white text-[10px] font-black uppercase cursor-pointer ring-slate-900 transition-all"
                       [class.opacity-45]="triageSeleccionado !== 'ROJO'"
                     >Rojo</button>
                     <button
                       type="button"
-                      (click)="triageSeleccionado = 'NEGRO'"
+                      (click)="triageSeleccionado = 'NEGRO'; criterioManual()"
                       [class.ring-2]="triageSeleccionado === 'NEGRO'"
                       class="py-2 px-1 rounded-lg bg-slate-800 text-white text-[10px] font-black uppercase cursor-pointer ring-amber-400 transition-all"
                       [class.opacity-45]="triageSeleccionado !== 'NEGRO'"
@@ -651,22 +719,39 @@ export class ParamedicMobileComponent {
     }
   }
 
-  // Algoritmo Oficial Módulo 10 del Registro Civil del Ecuador
-  cedulaValida = computed(() => {
-    const ced = this.cedulaPaciente().trim();
-    if (!/^\d{10}$/.test(ced)) return false;
-    const prov = parseInt(ced.substring(0, 2), 10);
-    if ((prov < 1 || prov > 24) && prov !== 30) return false;
-    const coef = [2, 1, 2, 1, 2, 1, 2, 1, 2];
-    let suma = 0;
-    for (let i = 0; i < 9; i++) {
-      let val = parseInt(ced.charAt(i), 10) * coef[i];
-      if (val >= 10) val -= 9;
-      suma += val;
-    }
-    const digitoVerificador = (10 - (suma % 10)) % 10;
-    return digitoVerificador === parseInt(ced.charAt(9), 10);
-  });
+  // -- Asistente Clínico START --
+  modoAsistenteStart = signal(false);
+  startCamina = signal(true);
+  startRespira = signal(true);
+  startFrNormal = signal(true);
+  startPulso = signal(true);
+  startOrdenes = signal(true);
+  criterioStartCalculado = signal('Selección directa en terreno');
+
+  actualizarStart(campo: 'camina' | 'respira' | 'frNormal' | 'pulso' | 'ordenes', valor: boolean) {
+    if (campo === 'camina') this.startCamina.set(valor);
+    if (campo === 'respira') this.startRespira.set(valor);
+    if (campo === 'frNormal') this.startFrNormal.set(valor);
+    if (campo === 'pulso') this.startPulso.set(valor);
+    if (campo === 'ordenes') this.startOrdenes.set(valor);
+
+    const evalStart = evaluarAlgoritmoSTART({
+      camina: this.startCamina(),
+      respira: this.startRespira(),
+      frecuenciaRespiratoria: this.startFrNormal() ? 18 : 34,
+      pulsoRadialPresente: this.startPulso(),
+      obedeceOrdenes: this.startOrdenes()
+    });
+    this.triageSeleccionado = evalStart.color;
+    this.criterioStartCalculado.set(evalStart.criterio);
+  }
+
+  criterioManual() {
+    this.criterioStartCalculado.set(`Clasificación directa en campo: ${this.triageSeleccionado}`);
+  }
+
+  // Algoritmo Oficial Módulo 10 centralizado y testeado unitariamente
+  cedulaValida = computed(() => validarCedulaEcuatoriana(this.cedulaPaciente()));
 
   seleccionarParamedico(id: string) {
     const p = this.emergency.personal().find(item => item.id === id);
@@ -707,7 +792,8 @@ export class ParamedicMobileComponent {
         edad: this.edadPaciente,
         genero: this.generoPaciente,
         medicamentos: this.medicamentosPaciente || undefined,
-        triageInicial: this.triageSeleccionado
+        triageInicial: this.triageSeleccionado,
+        criterioStart: this.criterioStartCalculado()
       }
     );
     this.casoActivo.set(nueva);

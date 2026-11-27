@@ -1,0 +1,39 @@
+name: SEPAM Continuous Integration & SQA Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  frontend-sqa:
+    name: Angular 21 Build & Vitest Unit Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - name: Install Frontend Dependencies
+        run: npm ci
+      - name: Strict Production Build & Bundle Budget Verification
+        run: npm run build
+      - name: Execute Vitest Clinical & Service Unit Tests
+        run: npx ng test --watch=false
+
+  backend-sqa:
+    name: FastAPI + SQLite WAL + DuckDB Pytest Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'backend/requirements.txt'
+      - name: Install Backend Dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Execute Pytest Integration, Security & Concurrency Tests
+        run: pytest backend/tests -v

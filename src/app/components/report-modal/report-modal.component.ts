@@ -3,7 +3,8 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EmergencyService } from '../../services/emergency.service';
 import { DatabaseService } from '../../services/database.service';
-import { Atencion } from '../../models/emergency.model';
+import { UiStateService } from '../../services/ui-state.service';
+import { descargarArchivoCSV } from '../../utils/clinical.util';
 
 export interface FirmaReporte {
   id: string;
@@ -601,6 +602,7 @@ export interface FirmaReporte {
 export class ReportModalComponent {
   emergency = inject(EmergencyService);
   db = inject(DatabaseService);
+  private ui = inject(UiStateService);
   tipoReporte = signal<'medico' | 'log' | 'duckdb'>('medico');
   copiado = signal(false);
 
@@ -655,7 +657,7 @@ export class ReportModalComponent {
   }
 
   cerrar() {
-    window.dispatchEvent(new CustomEvent('cerrar-modal-reporte'));
+    this.ui.cerrarModalReporte();
   }
 
   imprimirReporte() {
@@ -664,42 +666,28 @@ export class ReportModalComponent {
 
   descargarCSV() {
     if (this.tipoReporte() === 'log') {
-      const logs = this.emergency.logsAuditoria();
-      const headers = 'Timestamp,Fecha,Usuario,Nombre,Rol,Accion,Detalles,Dispositivo\n';
-      const rows = logs.map(l => 
-        `"${l.timestamp}","${l.fecha}","${l.usuario}","${l.nombreUsuario}","${l.rol}","${l.accion}","${l.detalles}","${l.dispositivo}"`
-      ).join('\n');
-
-      const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `sepam_log_auditoria_sistema_${Date.now()}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      descargarArchivoCSV(
+        ['Timestamp', 'Fecha', 'Usuario', 'Nombre', 'Rol', 'Accion', 'Detalles', 'Dispositivo'],
+        this.emergency.logsAuditoria().map(l => [l.timestamp, l.fecha, l.usuario, l.nombreUsuario, l.rol, l.accion, l.detalles, l.dispositivo]),
+        `sepam_log_auditoria_${Date.now()}.csv`
+      );
       return;
     }
-
-    const atenciones = this.emergency.atenciones();
-    const headers = 'Codigo,Cedula,Nombres,Apellidos,Edad,Sector,Motivo,Triage,Medicamentos,Estado,HospitalDestino,HojaAtencionMSP,MedicoReceptor\n';
-    
-    const rows = atenciones.map(a => 
-      `"${a.codigo}","${a.cedula || ''}","${a.nombresPaciente || ''}","${a.apellidosPaciente || ''}","${a.edadPaciente || ''}","${a.sectorNombre}","${a.motivo}","${a.triage || ''}","${a.medicamentosInSitu || ''}","${a.estado}","${a.casaSaludDestino || ''}","${a.hojaAtencionNumero || ''}","${a.medicoReceptorHospital || ''}"`
-    ).join('\n');
 
     const slugEvento = (this.emergency.evento().nombre || 'evento')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '_')
       .replace(/^_|_$/g, '');
-    const blob = new Blob(['\uFEFF' + headers + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `reporte_prehospitalario_${slugEvento}_${Date.now()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+
+    descargarArchivoCSV(
+      ['Codigo', 'Cedula', 'Nombres', 'Apellidos', 'Edad', 'Sector', 'Motivo', 'Triage', 'CriterioSTART', 'Medicamentos', 'Estado', 'HospitalDestino', 'HojaMSP002', 'MedicoReceptor'],
+      this.emergency.atenciones().map(a => [
+        a.codigo, a.cedula, a.nombresPaciente, a.apellidosPaciente, a.edadPaciente,
+        a.sectorNombre, a.motivo, a.triage, a.criterioStart, a.medicamentosInSitu,
+        a.estado, a.casaSaludDestino, a.hojaAtencionNumero, a.medicoReceptorHospital
+      ]),
+      `reporte_prehospitalario_${slugEvento}_${Date.now()}.csv`
+    );
   }
 
   copiarResumen() {
