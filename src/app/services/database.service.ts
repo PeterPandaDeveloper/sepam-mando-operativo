@@ -1,5 +1,6 @@
 import { Injectable, signal, inject, OnDestroy } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { resolveApiBaseUrl, buildSepamHeaders } from './api-config.util';
 
 export interface DuckDBResumen {
   triage: {
@@ -67,37 +68,14 @@ export interface EstadoBackend {
 export class DatabaseService implements OnDestroy {
   private http = inject(HttpClient);
 
-  // Determinar URL del backend dinámicamente (en Vercel / Cloud usa proxy relativo '')
   private get baseUrl(): string {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const serverParam = params.get('server');
-      if (serverParam) {
-        localStorage.setItem('sepam_server_host', serverParam.trim());
-        return serverParam.trim();
-      }
-
-      const savedHost = localStorage.getItem('sepam_server_host');
-      if (savedHost) {
-        return savedHost;
-      }
-
-      if (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:') {
-        return 'http://192.168.137.1:8000';
-      }
-
-      if (window.location.port === '4200') {
-        return `http://${window.location.hostname}:8000`;
-      }
-    }
-    return '';
+    return resolveApiBaseUrl();
   }
 
   conectado = signal(false);
   cargando = signal(false);
   resumenAnalitico = signal<DuckDBResumen | null>(null);
-  
-  // Estado de persistencia políglota
+
   motoresInfo = signal<{ oltp: string; olap: string; nosql: string }>({
     oltp: 'SQLite 3 (WAL)',
     olap: 'DuckDB 1.5',
@@ -106,10 +84,10 @@ export class DatabaseService implements OnDestroy {
   redisOnline = signal(false);
   redisDetalle = signal<any>(null);
 
-  // Alertas en tiempo real vía Redis NoSQL
   alertasRecientes = signal<RedisAlerta[]>([]);
   alertaActiva = signal<RedisAlerta | null>(null);
   private lastAlertId: string | null = null;
+  private primeraCargaAlertas = true;
   private intervaloPolling: any = null;
   private fallosConsecutivos = 0;
 
@@ -155,8 +133,7 @@ export class DatabaseService implements OnDestroy {
         this.resumenAnalitico.set(data);
         this.cargando.set(false);
       },
-      error: (err) => {
-        console.warn('No se pudo cargar métricas de DuckDB:', err);
+      error: () => {
         this.cargando.set(false);
       }
     });
@@ -165,11 +142,10 @@ export class DatabaseService implements OnDestroy {
   iniciarMonitorAlertas() {
     if (typeof window === 'undefined') return;
     if (this.intervaloPolling) clearInterval(this.intervaloPolling);
-    // Polling ligero cada 4 segundos a la lista en memoria de Redis
+    this.consultarAlertasRedis();
     this.intervaloPolling = setInterval(() => {
-      // Si hay más de 4 fallos consecutivos y no estamos conectados, evitar saturar consola
       if (this.fallosConsecutivos > 4 && !this.conectado()) {
-        // Chequear conexión con baja frecuencia
+        this.fallosConsecutivos++;
         if (this.fallosConsecutivos % 5 === 0) {
           this.verificarConexion();
         }
@@ -183,32 +159,36 @@ export class DatabaseService implements OnDestroy {
     this.http.get<RedisAlerta[]>(`${this.baseUrl}/api/alertas/recientes?limite=10`).subscribe({
       next: (alertas) => {
         this.fallosConsecutivos = 0;
-        this.alertasRecientes.set(alertas);
+        this.conectado.set(true);
+        this.alertasRecientes.set(alertas || []);
         if (alertas && alertas.length > 0) {
           const masReciente = alertas[0];
-          if (this.lastAlertId !== masReciente.id) {
+          if (this.primeraCargaAlertas) {
+            this.lastAlertId = masReciente.id;
+            this.primeraCargaAlertas = false;
+          } else if (this.lastAlertId !== masReciente.id) {
             this.lastAlertId = masReciente.id;
             this.alertaActiva.set(masReciente);
             this.reproducirChimeAlerta();
           }
+        } else {
+          this.primeraCargaAlertas = false;
         }
       },
       error: () => {
         this.fallosConsecutivos++;
-        // Fallback silencioso si no hay conexión
       }
     });
   }
-
-
 
   cerrarAlertaActiva() {
     this.alertaActiva.set(null);
   }
 
   probarSimulacroAlerta() {
-    this.http.post(`${this.baseUrl}/api/alertas/test`, {}).subscribe({
+    this.http.post(`${this.baseUrl}/api/alertas/test`, {}, { headers: buildSepamHeaders() }).subscribe({
       next: () => {
+        this.primeraCargaAlertas = false;
         this.consultarAlertasRedis();
       }
     });
@@ -222,17 +202,15 @@ export class DatabaseService implements OnDestroy {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(880, audioCtx.currentTime); // A5 (tono de alarma médica)
-      osc.frequency.exponentialRampToValueAtTime(587.33, audioCtx.currentTime + 0.35); // D5
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(587.33, audioCtx.currentTime + 0.35);
       gain.gain.setValueAtTime(0.25, audioCtx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.35);
       osc.connect(gain);
       gain.connect(audioCtx.destination);
       osc.start();
       osc.stop(audioCtx.currentTime + 0.4);
-    } catch (e) {
-      // Ignorar si el navegador bloquea audio sin interacción previa
-    }
+    } catch {}
   }
 
   descargarExcel() {

@@ -440,11 +440,9 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
                         ></polyline>
                       </svg>
                       <div class="flex justify-between text-[10px] font-mono opacity-70 mt-1">
-                        <span>16:00</span>
-                        <span>17:00</span>
-                        <span>18:00</span>
-                        <span>19:00</span>
-                        <span>Actual</span>
+                        @for (etq of etiquetasHorasCurva(); track etq) {
+                          <span>{{ etq }}</span>
+                        }
                       </div>
                     </div>
 
@@ -785,14 +783,50 @@ export class DashboardComponent {
     });
   });
 
-  // Cálculo de coordenadas SVG para la Curva de Tendencia
+  // Cálculo real de bloques horarios basado en los timestamps reales de las atenciones
+  bloquesHorariosReales = computed(() => {
+    const lista = this.atencionesFiltradas();
+    const mapa = new Map<string, number>();
+    lista.forEach(a => {
+      const raw = (a.horaInicio || '').trim().toLowerCase();
+      const m = raw.match(/(\d{1,2})\s*:/);
+      if (m) {
+        let h = parseInt(m[1], 10);
+        if ((raw.includes('pm') || raw.includes('p. m.')) && h < 12) h += 12;
+        if ((raw.includes('am') || raw.includes('a. m.')) && h === 12) h = 0;
+        const key = `${h.toString().padStart(2, '0')}:00`;
+        mapa.set(key, (mapa.get(key) || 0) + 1);
+      }
+    });
+    const ordenados = Array.from(mapa.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    if (ordenados.length === 0) {
+      return [
+        ['16:00', 0],
+        ['17:00', 0],
+        ['18:00', 0],
+        ['19:00', 0]
+      ] as Array<[string, number]>;
+    }
+    if (ordenados.length === 1) {
+      return [['Inicio', 0], ordenados[0], ['Actual', ordenados[0][1]]] as Array<[string, number]>;
+    }
+    return ordenados;
+  });
+
+  etiquetasHorasCurva = computed(() => this.bloquesHorariosReales().map(b => b[0]));
+
   puntosLineaCurva = computed(() => {
-    const tot = this.emergency.atenciones().length;
-    const p1 = Math.max(10, 65 - tot * 2);
-    const p2 = Math.max(10, 50 - tot * 3);
-    const p3 = Math.max(8, 35 - tot * 4);
-    const p4 = Math.max(5, 22 - tot * 3);
-    return `0,68 60,${p1} 120,${p2} 180,${p3} 240,${p4}`;
+    const bloques = this.bloquesHorariosReales();
+    const maxVal = Math.max(1, ...bloques.map(b => b[1]));
+    const ancho = 240;
+    const paso = bloques.length > 1 ? ancho / (bloques.length - 1) : ancho;
+    return bloques
+      .map(([, val], idx) => {
+        const x = Math.round(idx * paso);
+        const y = Math.round(70 - (val / maxVal) * 58);
+        return `${x},${y}`;
+      })
+      .join(' ');
   });
 
   puntosPoligonoCurva = computed(() => {

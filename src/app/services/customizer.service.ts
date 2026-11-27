@@ -1,5 +1,6 @@
 import { Injectable, signal, effect, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { resolveApiBaseUrl, buildSepamHeaders } from './api-config.util';
 
 export interface ThemeConfig {
   nombrePreset: string;
@@ -15,21 +16,21 @@ export interface ThemeConfig {
   colorTextoSecundario: string;
 }
 
-export type VisualType = 
-  | 'grafico_dona' 
-  | 'grafico_barras' 
-  | 'curva_tendencia' 
-  | 'gauge_radial' 
-  | 'tarjeta_kpi' 
+export type VisualType =
+  | 'grafico_dona'
+  | 'grafico_barras'
+  | 'curva_tendencia'
+  | 'gauge_radial'
+  | 'tarjeta_kpi'
   | 'texto_markdown';
 
-export type VisualDataSource = 
-  | 'triage_distribucion' 
-  | 'sectores_atenciones' 
-  | 'capacidad_camillas' 
-  | 'curva_horaria' 
-  | 'motivos_clinicos' 
-  | 'aforo_ocupacion' 
+export type VisualDataSource =
+  | 'triage_distribucion'
+  | 'sectores_atenciones'
+  | 'capacidad_camillas'
+  | 'curva_horaria'
+  | 'motivos_clinicos'
+  | 'aforo_ocupacion'
   | 'manual';
 
 export interface CustomWidget {
@@ -41,7 +42,7 @@ export interface CustomWidget {
   icono: string;
   visualType?: VisualType;
   dataSource?: VisualDataSource;
-  colSpan?: 1 | 2 | 3; // 1 = 33%, 2 = 66%, 3 = 100% Ancho Completo
+  colSpan?: 1 | 2 | 3;
   orden?: number;
 }
 
@@ -88,23 +89,7 @@ export class CustomizerService {
   private http = inject(HttpClient);
 
   private get baseUrl(): string {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const serverParam = params.get('server');
-      if (serverParam) {
-        localStorage.setItem('sepam_server_host', serverParam.trim());
-        return serverParam.trim();
-      }
-      const savedHost = localStorage.getItem('sepam_server_host');
-      if (savedHost) return savedHost;
-      if (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:') {
-        return 'http://192.168.137.1:8000';
-      }
-      if (window.location.port === '4200') {
-        return `http://${window.location.hostname}:8000`;
-      }
-    }
-    return '';
+    return resolveApiBaseUrl();
   }
 
   presets: Record<string, ThemeConfig> = {
@@ -244,7 +229,6 @@ export class CustomizerService {
     }
   ];
 
-  // Lienzo inicial estilo Power BI (Gráficos vectoriales interactivos)
   widgetsPorDefecto: CustomWidget[] = [
     {
       id: 'w-triage-donut',
@@ -283,7 +267,7 @@ export class CustomizerService {
       id: 'w-hourly-spark',
       titulo: 'Evolución de Ingresos por Hora y Causa',
       subtitulo: 'Toca un motivo clínico para filtrar pacientes',
-      contenido: 'Tendencia horaria y principales diagnósticos',
+      contenido: 'Tendencia horaria real y principales diagnósticos',
       colorBorde: '#0284c7',
       icono: '',
       visualType: 'curva_tendencia',
@@ -303,30 +287,33 @@ export class CustomizerService {
     }
   ];
 
-  config = signal<AppConfig>({
-    tema: { ...this.presets['beige-verde'] },
-    textos: {
-      nombreInstitucion: 'SEPAM SISTEMA DE MANDO',
-      subtituloHeader: 'ECUADOR',
-      nombreEvento: 'CONCIERTO CHINO Y NACHO',
-      ciudadSede: 'QUITO',
-      lugarRecinto: 'Estadio Olímpico Atahualpa',
-      fechaHorario: '30 de septiembre de 2026 • 16:00 - 23:30',
-      nivelRiesgo: 'Alto',
-      aforoTexto: '~28,000 pers.'
-    },
-    visibilidad: {
-      bannerEvento: true,
-      tarjetasKPI: true,
-      lienzoPowerBI: true,
-      sectoresOperativos: true,
-      tablaActividad: true,
-      graficaTriage: true
-    },
-    kpis: [...this.kpisPorDefecto],
-    recuadrosPersonalizados: [...this.widgetsPorDefecto]
-  });
+  private crearConfigPorDefecto(): AppConfig {
+    return {
+      tema: { ...this.presets['beige-verde'] },
+      textos: {
+        nombreInstitucion: 'SEPAM SISTEMA DE MANDO',
+        subtituloHeader: 'ECUADOR',
+        nombreEvento: 'OPERATIVO MASIVO SEPAM',
+        ciudadSede: 'QUITO',
+        lugarRecinto: 'Estadio Olímpico Atahualpa',
+        fechaHorario: '30 de septiembre de 2026 • 16:00 - 23:30',
+        nivelRiesgo: 'Alto',
+        aforoTexto: '~28,000 pers.'
+      },
+      visibilidad: {
+        bannerEvento: true,
+        tarjetasKPI: true,
+        lienzoPowerBI: true,
+        sectoresOperativos: true,
+        tablaActividad: true,
+        graficaTriage: true
+      },
+      kpis: [...this.kpisPorDefecto],
+      recuadrosPersonalizados: [...this.widgetsPorDefecto]
+    };
+  }
 
+  config = signal<AppConfig>(this.crearConfigPorDefecto());
   sidebarAbierto = signal(false);
 
   constructor() {
@@ -337,6 +324,83 @@ export class CustomizerService {
     });
 
     this.cargarDesdeServidor();
+  }
+
+  /** Normaliza cualquier JSON parcial o heredado garantizando cero errores de propiedades undefined */
+  private sanitizarConfig(raw: any): AppConfig | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const base = this.crearConfigPorDefecto();
+
+    let temaFinal: ThemeConfig = { ...base.tema };
+    if (typeof raw.tema === 'string') {
+      const claveMapa: Record<string, string> = {
+        tactico_oscuro: 'tactico-dark',
+        'tactico-dark': 'tactico-dark',
+        'beige-verde': 'beige-verde',
+        'hospital-azul': 'hospital-azul',
+        'alto-contraste': 'alto-contraste',
+        'viper-neon': 'viper-neon',
+        'rojo-cruzroja': 'rojo-cruzroja',
+        'slate-titanium': 'slate-titanium'
+      };
+      const presetKey = claveMapa[raw.tema] || 'beige-verde';
+      temaFinal = { ...this.presets[presetKey] };
+    } else if (raw.tema && typeof raw.tema === 'object' && raw.tema.colorHeader) {
+      temaFinal = { ...base.tema, ...raw.tema };
+    } else {
+      return null;
+    }
+
+    const textosFinal = {
+      ...base.textos,
+      ...(raw.textos && typeof raw.textos === 'object' ? raw.textos : {})
+    };
+
+    const visibilidadFinal = {
+      ...base.visibilidad,
+      ...(raw.visibilidad && typeof raw.visibilidad === 'object' ? raw.visibilidad : {})
+    };
+
+    const kpisValidos = Array.isArray(raw.kpis) && raw.kpis.length > 0 && raw.kpis[0]?.tipoValor
+      ? raw.kpis
+      : [...this.kpisPorDefecto];
+
+    const widgetsValidos = Array.isArray(raw.recuadrosPersonalizados)
+      && raw.recuadrosPersonalizados.length > 0
+      && raw.recuadrosPersonalizados.every((w: any) => w && typeof w.titulo === 'string' && ('visualType' in w || 'contenido' in w))
+      ? raw.recuadrosPersonalizados
+      : [...this.widgetsPorDefecto];
+
+    return {
+      tema: temaFinal,
+      textos: textosFinal,
+      visibilidad: visibilidadFinal,
+      kpis: kpisValidos,
+      recuadrosPersonalizados: widgetsValidos
+    };
+  }
+
+  sincronizarTextosConEvento(ev: {
+    nombre: string;
+    ciudad: string;
+    lugar: string;
+    fecha: string;
+    horario: string;
+    riesgo: string;
+    aforoEstimado: number;
+  }) {
+    this.config.update(c => ({
+      ...c,
+      textos: {
+        ...c.textos,
+        nombreEvento: ev.nombre || c.textos.nombreEvento,
+        ciudadSede: ev.ciudad || c.textos.ciudadSede,
+        lugarRecinto: ev.lugar || c.textos.lugarRecinto,
+        fechaHorario: ev.horario ? `${ev.fecha} • ${ev.horario}` : ev.fecha,
+        nivelRiesgo: ev.riesgo || c.textos.nivelRiesgo,
+        aforoTexto: ev.aforoEstimado ? `~${ev.aforoEstimado.toLocaleString('es-EC')} pers.` : c.textos.aforoTexto
+      }
+    }));
   }
 
   toggleSidebar() {
@@ -399,11 +463,9 @@ export class CustomizerService {
     this.guardarEnServidor();
   }
 
-  // --- MÉTODOS LEGO / POWER BI BUILDER ---
-
   agregarRecuadroPersonalizado(
-    titulo: string, 
-    contenido: string, 
+    titulo: string,
+    contenido: string,
     icono: string = '',
     visualType: VisualType = 'grafico_dona',
     dataSource: VisualDataSource = 'triage_distribucion',
@@ -438,7 +500,6 @@ export class CustomizerService {
     this.guardarEnServidor();
   }
 
-  // Permite cambiar el tipo de gráfico con 1 solo clic desde la tarjeta (estilo Power BI)
   rotarTipoVisualWidget(id: string) {
     const ordenTipos: VisualType[] = [
       'grafico_dona',
@@ -462,7 +523,6 @@ export class CustomizerService {
     this.guardarEnServidor();
   }
 
-  // Permite redimensionar el ancho del bloque (1/3 -> 2/3 -> 100%) con 1 clic
   rotarTamanoWidget(id: string) {
     this.config.update(c => ({
       ...c,
@@ -493,13 +553,9 @@ export class CustomizerService {
     if (index === -1) return;
 
     if (direccion === 'arriba' && index > 0) {
-      const temp = widgets[index];
-      widgets[index] = widgets[index - 1];
-      widgets[index - 1] = temp;
+      [widgets[index], widgets[index - 1]] = [widgets[index - 1], widgets[index]];
     } else if (direccion === 'abajo' && index < widgets.length - 1) {
-      const temp = widgets[index];
-      widgets[index] = widgets[index + 1];
-      widgets[index + 1] = temp;
+      [widgets[index], widgets[index + 1]] = [widgets[index + 1], widgets[index]];
     }
 
     this.config.update(c => ({
@@ -513,8 +569,6 @@ export class CustomizerService {
   cambiarColSpan(id: string, colSpan: 1 | 2 | 3) {
     this.editarRecuadroPersonalizado(id, { colSpan });
   }
-
-  // --- GESTIÓN DE KPIS ---
 
   agregarKpi(kpi: Omit<DynamicKpi, 'id'>) {
     const id = `kpi-${Date.now().toString(36)}`;
@@ -543,9 +597,7 @@ export class CustomizerService {
       if (idx === -1) return c;
       const targetIdx = direccion === 'izq' ? idx - 1 : idx + 1;
       if (targetIdx < 0 || targetIdx >= lista.length) return c;
-      const temp = lista[idx];
-      lista[idx] = lista[targetIdx];
-      lista[targetIdx] = temp;
+      [lista[idx], lista[targetIdx]] = [lista[targetIdx], lista[idx]];
       return { ...c, kpis: lista };
     });
     this.guardarEnLocalStorage();
@@ -562,19 +614,19 @@ export class CustomizerService {
   }
 
   guardarEnLocalStorage() {
+    if (typeof window === 'undefined') return;
     try {
       localStorage.setItem('sepam_app_custom_config', JSON.stringify(this.config()));
-    } catch (e) {
-      console.error('Error al guardar configuración local:', e);
-    }
+    } catch {}
   }
 
   guardarEnServidor() {
     try {
-      this.http.post(`${this.baseUrl}/api/config-ui`, {
-        config: this.config(),
-        usuario: 'Super Usuario PMU'
-      }).subscribe({
+      this.http.post(
+        `${this.baseUrl}/api/config-ui`,
+        { config: this.config(), usuario: 'Super Usuario PMU' },
+        { headers: buildSepamHeaders() }
+      ).subscribe({
         next: () => {},
         error: () => {}
       });
@@ -583,16 +635,11 @@ export class CustomizerService {
 
   cargarDesdeServidor() {
     try {
-      this.http.get<AppConfig | null>(`${this.baseUrl}/api/config-ui`).subscribe({
+      this.http.get<any>(`${this.baseUrl}/api/config-ui`).subscribe({
         next: (serverConfig) => {
-          if (serverConfig && serverConfig.tema) {
-            if (!serverConfig.recuadrosPersonalizados || serverConfig.recuadrosPersonalizados.length === 0) {
-              serverConfig.recuadrosPersonalizados = [...this.widgetsPorDefecto];
-            }
-            if (serverConfig.visibilidad && serverConfig.visibilidad.lienzoPowerBI === undefined) {
-              serverConfig.visibilidad.lienzoPowerBI = true;
-            }
-            this.config.set(serverConfig);
+          const validada = this.sanitizarConfig(serverConfig);
+          if (validada) {
+            this.config.set(validada);
             this.guardarEnLocalStorage();
           }
         },
@@ -602,54 +649,32 @@ export class CustomizerService {
   }
 
   restaurarPorDefecto() {
-    this.config.set({
-      tema: { ...this.presets['beige-verde'] },
-      textos: {
-        nombreInstitucion: 'SEPAM SISTEMA DE MANDO',
-        subtituloHeader: 'ECUADOR',
-        nombreEvento: 'CONCIERTO CHINO Y NACHO',
-        ciudadSede: 'QUITO',
-        lugarRecinto: 'Estadio Olímpico Atahualpa',
-        fechaHorario: '30 de septiembre de 2026 • 16:00 - 23:30',
-        nivelRiesgo: 'Alto',
-        aforoTexto: '~28,000 pers.'
-      },
-      visibilidad: {
-        bannerEvento: true,
-        tarjetasKPI: true,
-        lienzoPowerBI: true,
-        sectoresOperativos: true,
-        tablaActividad: true,
-        graficaTriage: true
-      },
-      kpis: [...this.kpisPorDefecto],
-      recuadrosPersonalizados: [...this.widgetsPorDefecto]
-    });
-    localStorage.removeItem('sepam_app_custom_config');
+    this.config.set(this.crearConfigPorDefecto());
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('sepam_app_custom_config');
+    }
     this.guardarEnServidor();
   }
 
   private cargarConfiguracionGuardada() {
+    if (typeof window === 'undefined') return;
     try {
       const guardada = localStorage.getItem('sepam_app_custom_config');
       if (guardada) {
-        const parsed = JSON.parse(guardada);
-        if (!parsed.recuadrosPersonalizados || parsed.recuadrosPersonalizados.length === 0) {
-          parsed.recuadrosPersonalizados = [...this.widgetsPorDefecto];
+        const validada = this.sanitizarConfig(JSON.parse(guardada));
+        if (validada) {
+          this.config.set(validada);
+        } else {
+          localStorage.removeItem('sepam_app_custom_config');
         }
-        if (!parsed.kpis || parsed.kpis.length === 0) {
-          parsed.kpis = [...this.kpisPorDefecto];
-        }
-        if (parsed.visibilidad && parsed.visibilidad.lienzoPowerBI === undefined) {
-          parsed.visibilidad.lienzoPowerBI = true;
-        }
-        this.config.set(parsed);
       }
-    } catch {}
+    } catch {
+      localStorage.removeItem('sepam_app_custom_config');
+    }
   }
 
   private aplicarVariablesCSS(tema: ThemeConfig) {
-    if (typeof document !== 'undefined') {
+    if (typeof document !== 'undefined' && tema) {
       const root = document.documentElement;
       root.style.setProperty('--bg-main', tema.colorFondo);
       root.style.setProperty('--bg-card', tema.colorTarjeta);

@@ -20,5 +20,9 @@ echo Motor analitico activado: DuckDB 1.5
 echo.
 echo Presione Ctrl + C para detener el servidor.
 echo ==============================================================
-python main.py
+if exist "venv\Scripts\python.exe" (
+    venv\Scripts\python.exe main.py
+) else (
+    python main.py
+)
 pause

@@ -1,16 +1,18 @@
 import os
 import re
+import json
 import socket
 import subprocess
 import time
 import io
 import base64
 import platform
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 import qrcode
 
 IS_WINDOWS = platform.system() == "Windows"
 IS_LINUX = platform.system() == "Linux"
+
 
 def test_tcp_port(host: str, port: int, timeout: float = 1.5):
     """Prueba rápida de conectividad TCP y medición de latencia"""
@@ -23,6 +25,7 @@ def test_tcp_port(host: str, port: int, timeout: float = 1.5):
         return True, round((time.time() - t0) * 1000, 1)
     except Exception:
         return False, None
+
 
 def generar_qr_base64(url: str) -> str:
     """Genera un código QR nítido en formato Base64 Data URI"""
@@ -44,6 +47,7 @@ def generar_qr_base64(url: str) -> str:
         print(f"Error generando QR: {e}")
         return ""
 
+
 def obtener_info_wifi_netsh() -> Dict[str, Any]:
     """Obtiene SSID y calidad de señal Wi-Fi usando netsh (bilingüe Español / Inglés)"""
     info = {
@@ -58,30 +62,28 @@ def obtener_info_wifi_netsh() -> Dict[str, Any]:
     try:
         res = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True, text=True, timeout=3)
         salida = res.stdout
-        
-        # Soportar 'State : connected' y 'Estado : conectado'
+
         estado_match = re.search(r"(?:State|Estado)\s*:\s*([^\r\n]+)", salida, re.IGNORECASE)
         if estado_match:
             val_estado = estado_match.group(1).strip().lower()
             if any(term in val_estado for term in ["connected", "conectado", "asociado"]):
                 info["conectado"] = True
-            
+
         ssid_match = re.search(r"SSID\s*:\s*([^\r\n]+)", salida, re.IGNORECASE)
         if ssid_match:
             info["ssid"] = ssid_match.group(1).strip()
-            
-        # Soportar 'Signal : 98%' y 'Señal : 98%'
+
         signal_match = re.search(r"(?:Signal|Señal)\s*:\s*(\d+)%", salida, re.IGNORECASE)
         if signal_match:
             info["senal_porcentaje"] = int(signal_match.group(1))
-            
-        # Soportar 'Receive rate (Mbps)' y 'Velocidad de recepción (Mbps)'
+
         rx_match = re.search(r"(?:Receive rate|Velocidad de recepción).*:\s*([\d\.]+)", salida, re.IGNORECASE)
         if rx_match:
             info["velocidad_mbps"] = float(rx_match.group(1))
     except Exception as e:
         print(f"Nota: netsh wlan no disponible o en reposo: {e}")
     return info
+
 
 def obtener_interfaces_sistema() -> List[Dict[str, Any]]:
     """Obtiene interfaces de red con soporte multiplataforma Windows (PowerShell) y Linux (Socket/IP)"""
@@ -96,7 +98,6 @@ def obtener_interfaces_sistema() -> List[Dict[str, Any]]:
                 "Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias, IPAddress, @{Name='AddressState'; Expression={$_.AddressState.ToString()}} | ConvertTo-Json"
             ]
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
-            import json
             salida = res.stdout.strip()
             if salida:
                 datos = json.loads(salida)
@@ -118,7 +119,6 @@ def obtener_interfaces_sistema() -> List[Dict[str, Any]]:
         except Exception as e:
             print(f"Error PowerShell fallback: {e}")
 
-    # Fallback universal (Linux / Windows sin PowerShell)
     try:
         hostname = socket.gethostname()
         _, _, ip_list = socket.gethostbyname_ex(hostname)
@@ -135,26 +135,26 @@ def obtener_interfaces_sistema() -> List[Dict[str, Any]]:
 
     return interfaces
 
+
 def diagnostico_red_completo() -> Dict[str, Any]:
-    """Realiza un diagnóstico integral de red y devuelve estado, URLs y códigos QR"""
+    """Realiza un diagnóstico integral de red y devuelve estado, URLs y códigos QR listos para brigadistas"""
     wifi_info = obtener_info_wifi_netsh()
     interfaces = obtener_interfaces_sistema()
-    
-    # 1. Analizar interfaces clave
+
     ip_hotspot = None
     ip_ethernet = None
     ip_wifi = None
     ip_otras = []
-    
+
     cable_ethernet_conectado = False
     hotspot_activo = False
-    
+
     for iface in interfaces:
         alias = iface["alias"].lower()
         ip = iface["ip"]
         state = str(iface["estado"]).lower()
         es_valida = not iface["es_apipa"] and ("preferred" in state or state == "4")
-        
+
         if ip == "192.168.137.1" or "local area connection" in alias:
             if ip == "192.168.137.1":
                 hotspot_activo = True
@@ -170,18 +170,16 @@ def diagnostico_red_completo() -> Dict[str, Any]:
             if es_valida and not alias.startswith("vmware") and not alias.startswith("radmin") and not alias.startswith("zerotier"):
                 ip_otras.append(ip)
 
-    # 2. Pruebas de conectividad externa
     internet_ok, lat_internet = test_tcp_port("8.8.8.8", 53, timeout=1.5)
     if not internet_ok:
         internet_ok, lat_internet = test_tcp_port("1.1.1.1", 53, timeout=1.5)
 
     oracle_ok, lat_oracle = test_tcp_port("150.136.238.32", 80, timeout=2.0)
-    
-    # 3. Determinar mejor IP y Modo de Operación
+
     modo_activo = "OFFLINE"
     ip_recomendada = "150.136.238.32" if IS_LINUX else "localhost"
     mensaje_modo = ""
-    
+
     if IS_LINUX:
         modo_activo = "NUBE_SERVER"
         ip_recomendada = "150.136.238.32"
@@ -207,14 +205,22 @@ def diagnostico_red_completo() -> Dict[str, Any]:
         ip_recomendada = "localhost"
         mensaje_modo = "Sin red detectada. Operando en modo local"
 
-    # 4. URLs para los brigadistas y QR
-    puerto_web = 80 if IS_LINUX else 8000
-    url_local = f"http://{ip_recomendada}:{puerto_web}/sepam/" if not IS_LINUX else "http://150.136.238.32/sepam/"
-    url_nube = "https://sepam-mando-operativo.vercel.app"
-    
+    # Detectar si Angular dev server (:4200) está corriendo en local para apuntar el QR ahí
+    dev_server_4200, _ = (False, None) if IS_LINUX else test_tcp_port("127.0.0.1", 4200, timeout=0.4)
+
+    if IS_LINUX:
+        # En la nube, tanto Nube como fallback apuntan directo a la Terminal Móvil en Vercel HTTPS
+        url_local = "https://sepam-mando-operativo.vercel.app/movil?modo=apk"
+    elif dev_server_4200 and ip_recomendada != "localhost":
+        url_local = f"http://{ip_recomendada}:4200/movil?modo=apk&server=http://{ip_recomendada}:8000"
+    else:
+        url_local = f"http://{ip_recomendada}:8000/sepam/?modo=apk&server=http://{ip_recomendada}:8000"
+
+    url_nube = "https://sepam-mando-operativo.vercel.app/movil?modo=apk"
+
     qr_local_b64 = generar_qr_base64(url_local)
     qr_nube_b64 = generar_qr_base64(url_nube)
-    
+
     return {
         "so": platform.system(),
         "modo_activo": modo_activo,

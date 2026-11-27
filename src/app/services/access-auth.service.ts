@@ -1,6 +1,7 @@
 import { Injectable, signal, computed, inject, OnDestroy } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { EmergencyService } from './emergency.service';
+import { resolveApiBaseUrl, buildSepamHeaders } from './api-config.util';
 
 export interface RespuestaVerificacion {
   valido: boolean;
@@ -29,30 +30,8 @@ export class AccessAuthService implements OnDestroy {
   private http = inject(HttpClient);
   private emergency = inject(EmergencyService);
 
-  // Soporta Web, LAN y futura APK (apuntando al servidor central si corre en móvil empaquetado)
   private get baseUrl(): string {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const serverParam = params.get('server');
-      if (serverParam) {
-        localStorage.setItem('sepam_server_host', serverParam.trim());
-        return serverParam.trim();
-      }
-
-      const savedHost = localStorage.getItem('sepam_server_host');
-      if (savedHost) {
-        return savedHost;
-      }
-
-      if (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:') {
-        return 'http://192.168.137.1:8000';
-      }
-
-      if (window.location.port === '4200') {
-        return `http://${window.location.hostname}:8000`;
-      }
-    }
-    return '';
+    return resolveApiBaseUrl();
   }
 
   accesoAutorizado = signal<boolean>(false);
@@ -62,7 +41,6 @@ export class AccessAuthService implements OnDestroy {
   cargando = signal<boolean>(false);
   errorMensaje = signal<string | null>(null);
 
-  // Detecta si se está ejecutando como App Móvil / APK de Brigadista
   esModoApkBrigadista = signal<boolean>(false);
 
   tiempoRestanteFormateado = computed(() => {
@@ -85,10 +63,9 @@ export class AccessAuthService implements OnDestroy {
   }
 
   private activarSuperUsuarioAutomatico() {
-    // Al desbloquear con clave de Telegram (2h) o Clave Maestra, otorga control total sin segundo login
-    const adminPrincipal = this.emergency.superUsuarios()[0];
+    const adminPrincipal = this.emergency.superUsuarios()[1] || this.emergency.superUsuarios()[0];
     if (adminPrincipal) {
-      this.emergency.setUsuarioSesion(adminPrincipal);
+      this.emergency.setUsuarioSesion(adminPrincipal, false);
     }
   }
 
@@ -96,18 +73,28 @@ export class AccessAuthService implements OnDestroy {
     if (typeof window === 'undefined') return;
 
     const urlParams = new URLSearchParams(window.location.search);
-    
-    // Si entra desde el QR o APK (?modo=apk), habilitar interfaz limpia de brigadista
-    if (urlParams.get('modo') === 'apk' || window.location.protocol === 'capacitor:') {
+    const path = window.location.pathname.toLowerCase();
+
+    // Modo Brigadista / QR / APK: acceso directo a terminal de campo sin exponer administración
+    if (
+      urlParams.get('modo') === 'apk' ||
+      window.location.protocol === 'capacitor:' ||
+      sessionStorage.getItem('sepam_modo_brigadista') === '1'
+    ) {
+      sessionStorage.setItem('sepam_modo_brigadista', '1');
       this.esModoApkBrigadista.set(true);
       this.accesoAutorizado.set(true);
+      const param = this.emergency.paramedicoActivo();
+      if (param) {
+        this.emergency.setUsuarioSesion(param, false);
+      }
       return;
     }
 
     const keyParam = urlParams.get('key') || urlParams.get('clave');
     if (keyParam) {
       try {
-        window.history.replaceState({}, document.title, window.location.pathname);
+        window.history.replaceState({}, document.title, path || '/');
       } catch {}
       this.verificarClave(keyParam.trim());
       return;
@@ -148,6 +135,52 @@ export class AccessAuthService implements OnDestroy {
     }
   }
 
+  entrarModoBrigadistaCampo() {
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('sepam_modo_brigadista', '1');
+    }
+    this.esModoApkBrigadista.set(true);
+    this.accesoAutorizado.set(true);
+    const param = this.emergency.paramedicoActivo();
+    if (param) {
+      this.emergency.setUsuarioSesion(param, false);
+    }
+    window.dispatchEvent(new CustomEvent('cambiar-vista', { detail: 'movil' }));
+  }
+
+  salirModoBrigadistaAPmu() {
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('sepam_modo_brigadista');
+    }
+    this.esModoApkBrigadista.set(false);
+    const savedKey = typeof window !== 'undefined' ? localStorage.getItem('sepam_pmu_access_key') : null;
+    if (!savedKey) {
+      this.accesoAutorizado.set(false);
+    }
+    window.dispatchEvent(new CustomEvent('cambiar-vista', { detail: 'dashboard' }));
+  }
+
+  private aplicarSesionAutorizada(res: RespuestaVerificacion, claveFallback: string, onSuccess?: () => void) {
+    const claveReal = res.clave || claveFallback;
+    const expiraMs = res.expira_at_timestamp || (Date.now() + (res.expira_en_segundos * 1000));
+    this.claveActiva.set(claveReal);
+    this.expiraAtTimestamp.set(expiraMs);
+    this.segundosRestantes.set(res.expira_en_segundos);
+    this.esModoApkBrigadista.set(false);
+    this.accesoAutorizado.set(true);
+    this.errorMensaje.set(null);
+
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('sepam_modo_brigadista');
+      localStorage.setItem('sepam_pmu_access_key', claveReal);
+      localStorage.setItem('sepam_pmu_access_expira_at', expiraMs.toString());
+    }
+
+    this.activarSuperUsuarioAutomatico();
+    this.iniciarTimer();
+    if (onSuccess) onSuccess();
+  }
+
   verificarClave(clave: string, onSuccess?: () => void) {
     if (!clave || !clave.trim()) {
       this.errorMensaje.set('Ingresa la clave de 2 horas enviada por el Bot de Telegram.');
@@ -162,21 +195,7 @@ export class AccessAuthService implements OnDestroy {
       next: (res) => {
         this.cargando.set(false);
         if (res.valido) {
-          const expiraMs = res.expira_at_timestamp || (Date.now() + (res.expira_en_segundos * 1000));
-          this.claveActiva.set(claveNormalizada);
-          this.expiraAtTimestamp.set(expiraMs);
-          this.segundosRestantes.set(res.expira_en_segundos);
-          this.accesoAutorizado.set(true);
-          this.activarSuperUsuarioAutomatico();
-          this.errorMensaje.set(null);
-
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('sepam_pmu_access_key', claveNormalizada);
-            localStorage.setItem('sepam_pmu_access_expira_at', expiraMs.toString());
-          }
-
-          this.iniciarTimer();
-          if (onSuccess) onSuccess();
+          this.aplicarSesionAutorizada(res, claveNormalizada, onSuccess);
         } else {
           this.errorMensaje.set(res.mensaje || 'Clave incorrecta o vencida.');
         }
@@ -188,22 +207,46 @@ export class AccessAuthService implements OnDestroy {
     });
   }
 
-  generarClaveEmergencia(solicitadoPor: string = 'SuperAdmin PMU') {
-    return this.http.post<RespuestaGeneracion>(`${this.baseUrl}/api/auth/generar-key`, {
-      solicitado_por: solicitadoPor,
-      duracion_horas: 2
+  verificarPinDirector(pin: string, onSuccess?: () => void) {
+    if (!pin || !pin.trim()) return;
+    this.cargando.set(true);
+    this.errorMensaje.set(null);
+
+    this.http.post<RespuestaVerificacion>(`${this.baseUrl}/api/auth/verificar-pin`, { pin: pin.trim() }).subscribe({
+      next: (res) => {
+        this.cargando.set(false);
+        if (res.valido) {
+          this.aplicarSesionAutorizada(res, res.clave || '', onSuccess);
+        } else {
+          this.errorMensaje.set(res.mensaje || 'PIN de Dirección incorrecto.');
+        }
+      },
+      error: () => {
+        this.cargando.set(false);
+        this.errorMensaje.set('No se pudo validar el PIN con el servidor.');
+      }
     });
+  }
+
+  generarClaveEmergencia(solicitadoPor: string = 'SuperAdmin PMU') {
+    return this.http.post<RespuestaGeneracion>(
+      `${this.baseUrl}/api/auth/generar-key`,
+      { solicitado_por: solicitadoPor, duracion_horas: 2 },
+      { headers: buildSepamHeaders() }
+    );
   }
 
   cerrarSesionAcceso(motivo?: string) {
     this.detenerTimer();
     this.accesoAutorizado.set(false);
+    this.esModoApkBrigadista.set(false);
     this.claveActiva.set(null);
     this.expiraAtTimestamp.set(null);
     this.segundosRestantes.set(0);
     this.emergency.cerrarSesionAInvitado();
 
     if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('sepam_modo_brigadista');
       localStorage.removeItem('sepam_pmu_access_key');
       localStorage.removeItem('sepam_pmu_access_expira_at');
     }

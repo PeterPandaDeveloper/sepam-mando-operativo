@@ -31,7 +31,11 @@ if %errorlevel% neq 0 (
 echo.
 echo [3/4] Iniciando Servidor Central SEPAM (0.0.0.0:8000)...
 cd /d "%~dp0backend"
-start "SEPAM Backend (Hotspot LAN + SQLite WAL + DuckDB)" cmd /k "python main.py"
+if exist "venv\Scripts\python.exe" (
+    start "SEPAM Backend (Hotspot LAN + SQLite WAL + DuckDB)" cmd /k "venv\Scripts\python.exe main.py"
+) else (
+    start "SEPAM Backend (Hotspot LAN + SQLite WAL + DuckDB)" cmd /k "python main.py"
+)
 
 timeout /t 2 >nul
 

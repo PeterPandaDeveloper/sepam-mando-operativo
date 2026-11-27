@@ -688,11 +688,15 @@ export class ReportModalComponent {
       `"${a.codigo}","${a.cedula || ''}","${a.nombresPaciente || ''}","${a.apellidosPaciente || ''}","${a.edadPaciente || ''}","${a.sectorNombre}","${a.motivo}","${a.triage || ''}","${a.medicamentosInSitu || ''}","${a.estado}","${a.casaSaludDestino || ''}","${a.hojaAtencionNumero || ''}","${a.medicoReceptorHospital || ''}"`
     ).join('\n');
 
-    const blob = new Blob([headers + rows], { type: 'text/csv;charset=utf-8;' });
+    const slugEvento = (this.emergency.evento().nombre || 'evento')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    const blob = new Blob(['\uFEFF' + headers + rows], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `reporte_prehospitalario_chino_y_nacho_${Date.now()}.csv`);
+    link.setAttribute('download', `reporte_prehospitalario_${slugEvento}_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

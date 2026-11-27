@@ -511,12 +511,20 @@ import { Paramedico, Sector, ACV, Ambulancia, SuperUsuario } from '../../models/
               </div>
             </div>
 
-            <div class="pt-2">
+            <div class="pt-2 flex flex-wrap items-center gap-3">
               <button 
                 (click)="guardarCambiosEvento()"
                 class="px-5 py-2.5 rounded-lg bg-[#07483b] hover:bg-[#0b5948] text-white text-xs font-black cursor-pointer shadow-sm"
               >
                 Guardar Parámetros del Evento
+              </button>
+
+              <button 
+                type="button"
+                (click)="confirmarReinicioAtenciones()"
+                class="px-4 py-2.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-800 border border-red-300 text-xs font-bold cursor-pointer"
+              >
+                Limpiar Fichas para Nuevo Evento
               </button>
             </div>
           </div>
@@ -1232,6 +1240,35 @@ export class AdminPanelComponent {
     this.emergency.actualizarEvento(this.eventoForm);
   }
 
+  confirmarReinicioAtenciones() {
+    if (confirm('¿Deseas limpiar todas las fichas de pacientes actuales para iniciar un nuevo operativo desde cero? (Asegúrate de haber descargado antes el reporte Excel).')) {
+      this.emergency.reiniciarAtencionesOperativo();
+    }
+  }
+
+  private descargarExcelHtml(titulo: string, columnas: string[], filas: string[][], nombreArchivo: string) {
+    const ths = columnas
+      .map(c => `<th style="background:#07483b;color:#ffffff;padding:8px;border:1px solid #cbd5e1;">${c}</th>`)
+      .join('');
+    const trs = filas
+      .map(
+        r =>
+          `<tr>${r
+            .map(celda => `<td style="padding:6px;border:1px solid #cbd5e1;">${(celda ?? '').toString().replace(/</g, '&lt;')}</td>`)
+            .join('')}</tr>`
+      )
+      .join('');
+    const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="UTF-8"></head><body><h3>${titulo}</h3><table><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></body></html>`;
+    const blob = new Blob(['\uFEFF' + html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', nombreArchivo);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
   // ==========================================
   // EXPORTACIÓN A CSV Y EXCEL
   // ==========================================
@@ -1255,7 +1292,12 @@ export class AdminPanelComponent {
   }
 
   exportarParamedicosExcel() {
-    this.exportarParamedicosCSV(); // Archivo compatible nativamente con Excel con UTF-8 BOM
+    this.descargarExcelHtml(
+      'SEPAM - Planilla Oficial de Brigadistas y Paramédicos',
+      ['ID', 'Nombre Completo', 'Usuario', 'Clave Temporal', 'Rol Operativo', 'Sector Asignado', 'Teléfono', 'Estado'],
+      this.emergency.personal().map(p => [p.id, p.nombre, p.usuario, p.passwordTemporal, p.rol, p.sectorNombre, p.telefono, p.estado]),
+      `sepam_paramedicos_${Date.now()}.xls`
+    );
   }
 
   exportarAmbulanciasCSV() {
@@ -1267,7 +1309,12 @@ export class AdminPanelComponent {
   }
 
   exportarAmbulanciasExcel() {
-    this.exportarAmbulanciasCSV();
+    this.descargarExcelHtml(
+      'SEPAM - Flota Móvil de Ambulancias',
+      ['ID', 'Código', 'Placa', 'Tipo de Unidad', 'Paramédico Responsable', 'Conductor', 'Estado'],
+      this.emergency.ambulancias().map(a => [a.id, a.codigo, a.placa, a.tipo, a.paramedicoResponsable, a.conductor || '', a.estado]),
+      `sepam_ambulancias_${Date.now()}.xls`
+    );
   }
 
   exportarACVsCSV() {
@@ -1279,7 +1326,12 @@ export class AdminPanelComponent {
   }
 
   exportarACVsExcel() {
-    this.exportarACVsCSV();
+    this.descargarExcelHtml(
+      'SEPAM - Puestos Médicos Avanzados (ACV)',
+      ['ID', 'Código', 'Nombre del Puesto', 'Ubicación', 'Médico Encargado', 'Camillas', 'Activo'],
+      this.emergency.acvs().map(a => [a.id, a.codigo, a.nombre, a.ubicacion, a.encargado, String(a.capacidadCamillas), a.activo ? 'SÍ' : 'NO']),
+      `sepam_puestos_acv_${Date.now()}.xls`
+    );
   }
 
   private parsearLineaCSV(line: string): string[] {

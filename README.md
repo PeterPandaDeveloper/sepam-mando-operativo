@@ -63,10 +63,10 @@ Brigadistas (movil 4G/QR)           Mando Central (laptop/tablet)
 
 ## Credenciales de acceso
 
-| Rol | Usuario | Contrasena | Permisos |
-|-----|---------|------------|----------|
-| **Super Usuario (Mando Central)** | `pedro.zavala` | `admin1` | Dashboard completo, reportes Excel, configuracion del evento, QR de acceso, LEGO Builder de widgets |
-| **Brigadista de Campo** | *(Sin login)* | *(Acceso por QR directo)* | Terminal movil de triaje, registro de pacientes, traslados |
+| Rol | Usuario | Contrasena / Acceso | Permisos |
+|-----|---------|---------------------|----------|
+| **Super Usuario (Mando Central)** | `pedro.zavala` / `admin1` / `sebastian.zavala` | Clave 2h Telegram (`@SEPAMando_Bot`), PIN Dirección o `zavala2026*` / `admin2026*` | Dashboard completo, reportes Excel DuckDB, CRUD persistente de flota/personal, QR y LEGO Builder |
+| **Brigadista de Campo** | *(Sin clave PMU)* | Botón **"Entrar Modo Campo"** o QR (`/movil?modo=apk`) | Terminal móvil 1 pulgar, triaje START, cola offline, traslados ACV y ambulancia |
 
 ---
 
@@ -115,13 +115,13 @@ sepam-mando-operativo/
 
 | Metodo | Endpoint | Descripcion |
 |--------|----------|-------------|
-| `GET` | `/api/estado` | Estado del sistema, evento activo y totales |
-| `GET` | `/api/atenciones` | Listado de pacientes en tiempo real |
-| `POST` | `/api/atenciones` | Registrar nueva atencion de triaje |
-| `PUT` | `/api/atenciones/{id}` | Actualizar atencion existente |
-| `GET` | `/api/analitica/resumen` | Estadisticas DuckDB (por sector, prioridad, tipo) |
-| `GET` | `/api/analitica/exportar-excel` | Genera y descarga reporte oficial `.xlsx` |
-| `GET` | `/api/red/diagnostico` | IP recomendada, QR local y estado del Hotspot |
+| `GET` | `/api/estado` | Estado del sistema, evento activo y motores (SQLite, DuckDB, Redis) |
+| `GET / POST` | `/api/evento` | Consulta y actualizacion del evento masivo activo |
+| `GET` | `/api/recursos` | Carga unificada de sectores, ACVs, ambulancias y personal |
+| `GET / POST / PUT` | `/api/atenciones` | Listado y registro/actualizacion transaccional de pacientes |
+| `GET` | `/api/analitica/resumen` | Estadisticas DuckDB (por sector, prioridad, curva horaria 24h) |
+| `GET` | `/api/reportes/excel` | Genera y descarga libro oficial `.xlsx` multi-hoja con DuckDB |
+| `GET` | `/api/red/diagnostico` | IP recomendada, QR local y nube (`/movil?modo=apk`) |
 
 ---
 
@@ -234,7 +234,7 @@ Tablas disponibles:
 
 | Capa | Tecnologia |
 |------|------------|
-| Frontend | Angular 17+, TypeScript, Tailwind CSS, Signals API |
+| Frontend | Angular 21, TypeScript 5.9, Tailwind CSS 4.3, Signals API, Router + PWA |
 | Backend | Python 3.12, FastAPI, Uvicorn |
 | BD Operacional | SQLite 3 (modo WAL) |
 | BD Analitica | DuckDB 1.5 |

@@ -2,12 +2,9 @@ import os
 import json
 import time
 import random
-import string
-import uuid
 import html
 import threading
 import urllib.request
-import urllib.parse
 import logging
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Tuple
@@ -19,7 +16,7 @@ init_db()
 
 logger = logging.getLogger("sepam.telegram")
 
-# Cargar automáticamente variables de .env si existe
+
 def _cargar_env():
     for p in [
         os.path.join(os.path.dirname(__file__), ".env"),
@@ -32,57 +29,54 @@ def _cargar_env():
                         line = line.strip()
                         if line and not line.startswith("#") and "=" in line:
                             k, v = line.split("=", 1)
-                            os.environ.setdefault(k.strip(), v.strip())
+                            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
             except Exception:
                 pass
 
+
 _cargar_env()
 
-# Configuraciones principales (priorizan variables de entorno / .env)
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or "8900688872:AAFUDs8sH1y7flX6q-4wl5US_OBu0CIKYlg"
-TELEGRAM_ALLOWED_CHATS = os.getenv("TELEGRAM_ALLOWED_CHATS", "") # Opcional: IDs separados por coma
-MASTER_EMERGENCY_KEY = os.getenv("SEPAM_MASTER_KEY", "SEPAM-MASTER-2026!$%")
-DASHBOARD_URL = os.getenv("SEPAM_DASHBOARD_URL", "https://sepam-mando-operativo.vercel.app")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_ALLOWED_CHATS = os.getenv("TELEGRAM_ALLOWED_CHATS", "").strip()
+MASTER_EMERGENCY_KEY = os.getenv("SEPAM_MASTER_KEY", "SEPAM-MASTER-2026!$%").strip()
+DIRECTOR_PIN = os.getenv("SEPAM_DIRECTOR_PIN", "2026").strip()
+DASHBOARD_URL = os.getenv("SEPAM_DASHBOARD_URL", "https://sepam-mando-operativo.vercel.app").strip()
 DURACION_HORAS_DEFAULT = 2
-DURACION_SEGUNDOS_DEFAULT = 2 * 3600 # 7200 segundos (2 horas exactas)
+DURACION_SEGUNDOS_DEFAULT = 2 * 3600
+
+
+def chat_autorizado(chat_id: int | str) -> bool:
+    """Valida lista blanca opcional de chats de Telegram si TELEGRAM_ALLOWED_CHATS está definido."""
+    if not TELEGRAM_ALLOWED_CHATS:
+        return True
+    permitidos = {c.strip() for c in TELEGRAM_ALLOWED_CHATS.split(",") if c.strip()}
+    if not permitidos:
+        return True
+    return str(chat_id).strip() in permitidos
+
 
 def generar_codigo_seguro() -> str:
-    """
-    Genera una clave con mayúsculas, números y símbolos simples (% $ !),
-    cumpliendo estrictamente con el requerimiento de PSZM:
-    'algo simple una contrasenia con todo mayusculas numeros y algun simobolo simple como porcentjae, dolar y excalmaciones'
-    Ejemplo: SEPAM-8X$9!% o SEPAM-3K%!$7
-    """
+    """Genera una clave con mayúsculas, números y símbolos simples (% $ !), ej: SEPAM-8X$9!%"""
     prefijo = "SEPAM"
-    letras = "ABCDEFGHJKLMNPQRSTUVWXYZ" # sin I, O para evitar confusiones tipográficas
-    numeros = "23456789"                # sin 0, 1
+    letras = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+    numeros = "23456789"
     simbolos = "%$!"
-    
-    # 2 letras, 2 números, 2 símbolos
-    p_letras = random.choices(letras, k=2)
-    p_nums = random.choices(numeros, k=2)
-    p_simbs = random.choices(simbolos, k=2)
-    
-    pool = p_letras + p_nums + p_simbs
+
+    pool = random.choices(letras, k=2) + random.choices(numeros, k=2) + random.choices(simbolos, k=2)
     random.shuffle(pool)
-    sufijo = "".join(pool)
-    
-    return f"{prefijo}-{sufijo}"
+    return f"{prefijo}-{''.join(pool)}"
+
 
 def registrar_clave_en_persistencia(clave: str, generada_por: str = "Telegram Bot", duracion_horas: int = 2) -> Dict[str, Any]:
-    """
-    Almacena la clave generada en Redis 7 (con TTL nativo de 2 horas)
-    y en SQLite (tabla claves_acceso) para bitácora y fallback.
-    """
     duracion_segundos = duracion_horas * 3600
     ahora = datetime.now()
     expira_dt = ahora + timedelta(seconds=duracion_segundos)
-    
+
     creada_en_str = ahora.strftime("%Y-%m-%d %H:%M:%S")
     expira_en_str = expira_dt.strftime("%Y-%m-%d %H:%M:%S")
     hora_legible = expira_dt.strftime("%H:%M")
     fecha_legible = expira_dt.strftime("%d/%m/%Y")
-    
+
     datos_clave = {
         "id": f"key-{int(time.time() * 1000)}",
         "clave": clave,
@@ -97,7 +91,6 @@ def registrar_clave_en_persistencia(clave: str, generada_por: str = "Telegram Bo
         "estado": "ACTIVA"
     }
 
-    # 1. Guardar en Redis NoSQL con TTL de 2 horas (7200s)
     if redis_service.is_online():
         try:
             redis_service.client.setex(
@@ -105,12 +98,10 @@ def registrar_clave_en_persistencia(clave: str, generada_por: str = "Telegram Bo
                 duracion_segundos,
                 json.dumps(datos_clave)
             )
-            # Agregar a set de claves para indexación
             redis_service.client.sadd("sepam:auth:active_keys", clave)
         except Exception as e:
             logger.warning("Error al persistir clave en Redis: %s", e)
 
-    # 2. Guardar en SQLite transaccional (WAL)
     try:
         conn = get_connection()
         c = conn.cursor()
@@ -122,8 +113,7 @@ def registrar_clave_en_persistencia(clave: str, generada_por: str = "Telegram Bo
             datos_clave["id"], clave, creada_en_str, expira_en_str,
             duracion_segundos, generada_por, "ACTIVA"
         ))
-        
-        # Registrar en bitácora de auditoría
+
         log_id = f"log-auth-{int(time.time() * 1000)}"
         c.execute("""
             INSERT INTO logs_auditoria (id, timestamp, fecha, usuario, nombre_usuario, rol, accion, detalles, dispositivo)
@@ -141,18 +131,27 @@ def registrar_clave_en_persistencia(clave: str, generada_por: str = "Telegram Bo
 
     return datos_clave
 
+
+def verificar_pin_director(pin_input: str) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+    """Verifica el PIN de contingencia en servidor sin exponer la clave maestra en el código cliente."""
+    if not pin_input or pin_input.strip() != DIRECTOR_PIN:
+        return False, None, "PIN de Dirección incorrecto. Solicita una clave temporal en Telegram."
+    nueva_clave = generar_codigo_seguro()
+    info = registrar_clave_en_persistencia(
+        clave=nueva_clave,
+        generada_por="Dirección de Operaciones (PIN Contingencia)",
+        duracion_horas=2
+    )
+    return True, info, "Acceso de Dirección Autorizado (2 Horas)"
+
+
 def verificar_clave(clave_input: str) -> Tuple[bool, int, Optional[Dict[str, Any]], str]:
-    """
-    Verifica si una clave es válida y vigente.
-    Retorna (valido: bool, ttl_segundos: int, datos: Optional[dict], mensaje: str)
-    """
     if not clave_input:
         return False, 0, None, "Clave no proporcionada"
 
     clave_limpia = clave_input.strip()
 
-    # 1. Master Emergency Key (Supervivencia offline para Directores de Operaciones)
-    if clave_limpia == MASTER_EMERGENCY_KEY or clave_limpia == "SEPAM-MASTER-2026!$%":
+    if clave_limpia == MASTER_EMERGENCY_KEY:
         ahora = datetime.now()
         expira_dt = ahora + timedelta(hours=2)
         return True, 7200, {
@@ -163,7 +162,6 @@ def verificar_clave(clave_input: str) -> Tuple[bool, int, Optional[Dict[str, Any
             "hora_expira": expira_dt.strftime("%H:%M")
         }, "Acceso Maestro Autorizado"
 
-    # 2. Búsqueda en Redis NoSQL (< 1ms)
     if redis_service.is_online():
         try:
             val = redis_service.client.get(f"sepam:auth:key:{clave_limpia}")
@@ -176,7 +174,6 @@ def verificar_clave(clave_input: str) -> Tuple[bool, int, Optional[Dict[str, Any
         except Exception as e:
             logger.warning("Fallo al verificar clave en Redis: %s", e)
 
-    # 3. Fallback a SQLite si Redis no la tiene o está offline
     try:
         conn = get_connection()
         c = conn.cursor()
@@ -208,11 +205,10 @@ def verificar_clave(clave_input: str) -> Tuple[bool, int, Optional[Dict[str, Any
 
     return False, 0, None, "Clave inválida o inexistente. Solicita una nueva en Telegram."
 
+
 def listar_claves_vigentes() -> List[Dict[str, Any]]:
-    """Devuelve la lista de claves activas y tiempo restante"""
     resultado = []
-    
-    # Desde Redis si está online
+
     if redis_service.is_online():
         try:
             keys = redis_service.client.keys("sepam:auth:key:*")
@@ -228,13 +224,12 @@ def listar_claves_vigentes() -> List[Dict[str, Any]]:
         except Exception:
             pass
 
-    # Fallback SQLite
     try:
         conn = get_connection()
         c = conn.cursor()
         c.execute("""
             SELECT * FROM claves_acceso 
-            WHERE estado = 'ACTIVA' AND datetime(expira_en) > datetime('now');
+            WHERE estado = 'ACTIVA' AND datetime(expira_en) > datetime('now', 'localtime');
         """)
         rows = c.fetchall()
         conn.close()
@@ -242,16 +237,14 @@ def listar_claves_vigentes() -> List[Dict[str, Any]]:
             d = dict(r)
             expira_dt = datetime.strptime(d["expira_en"], "%Y-%m-%d %H:%M:%S")
             ttl = max(0, int((expira_dt - datetime.now()).total_seconds()))
-            d["ttl_segundos"] = ttl
-            resultado.append(d)
+            if ttl > 0:
+                d["ttl_segundos"] = ttl
+                resultado.append(d)
     except Exception:
         pass
 
     return resultado
 
-# =======================================================
-# BOT DE TELEGRAM (POLING Y GESTIÓN CON ZERO DEPENDENCIAS)
-# =======================================================
 
 class TelegramBot:
     def __init__(self, token: Optional[str] = None):
@@ -272,7 +265,6 @@ class TelegramBot:
         parse_mode: str = "HTML",
         reply_markup: Optional[Dict[str, Any]] = None
     ) -> bool:
-        """Envía un mensaje a un chat de Telegram usando urllib.request nativo y HTML bulletproof"""
         if not self.token:
             return False
         url = f"https://api.telegram.org/bot{self.token}/sendMessage"
@@ -299,7 +291,6 @@ class TelegramBot:
     def procesar_actualizacion(self, update: Dict[str, Any]):
         callback_query = update.get("callback_query")
         if callback_query:
-            # Manejar pulsaciones de botones inline
             cb_id = callback_query.get("id")
             cb_msg = callback_query.get("message")
             chat_id = cb_msg.get("chat", {}).get("id") if cb_msg else callback_query.get("from", {}).get("id")
@@ -307,7 +298,6 @@ class TelegramBot:
             username = html.escape(user.get("username") or user.get("first_name", "Usuario"))
             data = callback_query.get("data", "")
 
-            # Responder al callback para quitar el spinner de Telegram
             try:
                 ans_url = f"https://api.telegram.org/bot{self.token}/answerCallbackQuery"
                 ans_req = urllib.request.Request(
@@ -325,7 +315,6 @@ class TelegramBot:
                 comando = "/estado"
             else:
                 comando = data
-            texto = comando
         else:
             msg = update.get("message") or update.get("edited_message")
             if not msg:
@@ -342,9 +331,15 @@ class TelegramBot:
             partes = texto.split()
             comando = partes[0].lower()
 
-            # Si el usuario abrió el link t.me/SEPAMando_Bot?start=key
             if comando == "/start" and len(partes) > 1 and partes[1].lower() in ["key", "acceso", "clave"]:
                 comando = "/key"
+
+        if not chat_autorizado(chat_id):
+            self.enviar_mensaje(
+                chat_id,
+                f"⛔ <b>Acceso restringido.</b> Tu ID de chat (<code>{chat_id}</code>) no está en la lista autorizada del PMU."
+            )
+            return
 
         if comando in ["/start", "/ayuda", "/help"]:
             respuesta = (
@@ -369,7 +364,6 @@ class TelegramBot:
             self.enviar_mensaje(chat_id, respuesta, reply_markup=markup)
 
         elif comando in ["/key", "/acceso", "/generar", "/clave", "key", "acceso", "clave"]:
-            # Generar la clave de 2 horas
             nueva_clave = generar_codigo_seguro()
             info_clave = registrar_clave_en_persistencia(
                 clave=nueva_clave,
@@ -411,7 +405,6 @@ class TelegramBot:
             ev_nombre = html.escape(ev[0]) if ev else "Evento General"
             claves_activas = listar_claves_vigentes()
 
-            texto_claves = ""
             if claves_activas:
                 texto_claves = f"\n🔑 <b>Claves Activas:</b> {len(claves_activas)}\n"
                 for k in claves_activas[:3]:
@@ -468,7 +461,7 @@ class TelegramBot:
 
     def iniciar(self):
         if not self.token or self.token.endswith("example"):
-            logger.info("Bot de Telegram en espera: TOKEN no configurado aún.")
+            logger.info("Bot de Telegram en espera: TELEGRAM_BOT_TOKEN no configurado en entorno.")
             return
         if self.activo:
             return
@@ -480,5 +473,5 @@ class TelegramBot:
     def detener(self):
         self.activo = False
 
-# Instancia singleton del bot
+
 telegram_bot = TelegramBot()

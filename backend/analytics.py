@@ -1,37 +1,53 @@
+import re
 import sqlite3
 import duckdb
 import os
 import pandas as pd
 from database import DB_PATH
 
+
+def normalizar_hora_bloque(ts: str) -> str:
+    """Convierte cualquier formato de hora ('16:25:00', '06:29 p. m.', '6:15 PM') a bloque 'HH:00' 24h."""
+    if not ts:
+        return "00:00"
+    texto = str(ts).strip().lower()
+    es_pm = any(p in texto for p in ["pm", "p. m.", "p.m."])
+    es_am = any(a in texto for a in ["am", "a. m.", "a.m."])
+    m = re.search(r"(\d{1,2})\s*:", texto)
+    if not m:
+        return "00:00"
+    hora = int(m.group(1))
+    if es_pm and hora < 12:
+        hora += 12
+    elif es_am and hora == 12:
+        hora = 0
+    hora = max(0, min(23, hora))
+    return f"{hora:02d}:00"
+
+
 def get_duckdb_connection():
     """
     Crea una sesión DuckDB en memoria conectada directamente al archivo SQLite.
-    Permite consultas analíticas columnares a velocidad C.
-    Maneja modo offline y fallback transparente si la extensión sqlite no está en caché.
+    Permite consultas analíticas columnares a velocidad C con fallback offline transparente.
     """
     con = duckdb.connect()
     extension_cargada = False
-    
-    # 1. Intentar cargar la extensión sqlite directamente (sin descargar)
+
     try:
         con.execute("LOAD sqlite;")
         extension_cargada = True
     except Exception:
-        # 2. Si no está en caché, intentar instalarla
         try:
             con.execute("INSTALL sqlite;")
             con.execute("LOAD sqlite;")
             extension_cargada = True
         except Exception:
-            # Modo 100% Offline: Fallback a ingesta en memoria vía sqlite3 nativo de Python
             extension_cargada = False
 
     if extension_cargada:
         safe_db_path = DB_PATH.replace("\\", "/").replace("'", "''")
         con.execute(f"ATTACH '{safe_db_path}' AS sepam (TYPE SQLITE);")
     else:
-        # Fallback offline garantizado: Ingesta desde SQLite a DuckDB en memoria
         try:
             sq_conn = sqlite3.connect(DB_PATH)
             df_atenciones = pd.read_sql("SELECT * FROM atenciones", sq_conn)
@@ -44,13 +60,13 @@ def get_duckdb_connection():
             con.execute("CREATE OR REPLACE VIEW sepam.logs_auditoria AS SELECT * FROM df_logs_temp;")
         except Exception as e:
             print(f"Error en fallback offline DuckDB: {e}")
-            
+
     return con
+
 
 def obtener_resumen_operativo():
     con = get_duckdb_connection()
     try:
-        # 1. Total y distribución por color de triage
         triage_stats = con.execute("""
             SELECT 
                 COUNT(*) as total_atenciones,
@@ -61,35 +77,41 @@ def obtener_resumen_operativo():
                 COUNT(CASE WHEN derivacion = 'AMBULANCIA' THEN 1 END) as traslados_ambulancia,
                 COUNT(CASE WHEN derivacion = 'ALTA' THEN 1 END) as altas_en_sitio,
                 COUNT(CASE WHEN derivacion = 'ACV' THEN 1 END) as derivados_acv,
-                COALESCE(ROUND(AVG(paciente_edad), 1), 0) as edad_promedio
+                COALESCE(ROUND(AVG(NULLIF(paciente_edad, 0)), 1), 0) as edad_promedio
             FROM sepam.atenciones;
         """).df().to_dict(orient="records")[0]
 
-        # 2. Desglose de atenciones por sector
         sectores = con.execute("""
             SELECT 
-                sector_nombre,
+                COALESCE(NULLIF(sector_nombre, ''), 'ZONA GENERAL') as sector_nombre,
                 COUNT(*) as atenciones,
                 COUNT(CASE WHEN triage_color = 'ROJO' THEN 1 END) as criticos
             FROM sepam.atenciones
-            GROUP BY sector_nombre
+            GROUP BY COALESCE(NULLIF(sector_nombre, ''), 'ZONA GENERAL')
             ORDER BY atenciones DESC;
         """).df().to_dict(orient="records")
 
-        # 3. Curva horaria (atenciones por bloque de hora)
-        curva_horaria = con.execute("""
-            SELECT 
-                SUBSTR(timestamp, 1, 2) || ':00' as hora,
-                COUNT(*) as total,
-                COUNT(CASE WHEN triage_color = 'ROJO' THEN 1 END) as rojo,
-                COUNT(CASE WHEN triage_color = 'AMARILLO' THEN 1 END) as amarillo,
-                COUNT(CASE WHEN triage_color = 'VERDE' THEN 1 END) as verde
-            FROM sepam.atenciones
-            GROUP BY SUBSTR(timestamp, 1, 2)
-            ORDER BY hora ASC;
-        """).df().to_dict(orient="records")
+        df_raw_horas = con.execute("""
+            SELECT timestamp, triage_color
+            FROM sepam.atenciones;
+        """).df()
 
-        # 4. Total de logs registrados
+        curva_horaria = []
+        if not df_raw_horas.empty:
+            df_raw_horas["hora"] = df_raw_horas["timestamp"].apply(normalizar_hora_bloque)
+            con.register("df_horas_norm", df_raw_horas)
+            curva_horaria = con.execute("""
+                SELECT 
+                    hora,
+                    COUNT(*) as total,
+                    COUNT(CASE WHEN triage_color = 'ROJO' THEN 1 END) as rojo,
+                    COUNT(CASE WHEN triage_color = 'AMARILLO' THEN 1 END) as amarillo,
+                    COUNT(CASE WHEN triage_color = 'VERDE' THEN 1 END) as verde
+                FROM df_horas_norm
+                GROUP BY hora
+                ORDER BY hora ASC;
+            """).df().to_dict(orient="records")
+
         total_logs = con.execute("SELECT COUNT(*) FROM sepam.logs_auditoria;").fetchone()[0]
 
         return {
@@ -100,6 +122,7 @@ def obtener_resumen_operativo():
         }
     finally:
         con.close()
+
 
 def generar_reporte_excel(ruta_destino: str):
     """Genera un archivo Excel profesional multi-hoja usando DuckDB y Pandas"""
@@ -153,10 +176,11 @@ def generar_reporte_excel(ruta_destino: str):
             df_resumen.to_excel(writer, sheet_name='Resumen General Triage', index=False)
             df_atenciones.to_excel(writer, sheet_name='Atenciones de Campo', index=False)
             df_logs.to_excel(writer, sheet_name='Bitácora de Auditoría', index=False)
-            
+
         return ruta_destino
     finally:
         con.close()
+
 
 def generar_reporte_csv(ruta_destino: str):
     con = get_duckdb_connection()

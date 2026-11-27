@@ -1,5 +1,6 @@
 import { Injectable, signal, computed, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { resolveApiBaseUrl } from './api-config.util';
 
 export interface DiagnosticoRedBackend {
   so: string;
@@ -37,23 +38,7 @@ export class NetworkService {
   private http = inject(HttpClient);
 
   private get baseUrl(): string {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const serverParam = params.get('server');
-      if (serverParam) {
-        localStorage.setItem('sepam_server_host', serverParam.trim());
-        return serverParam.trim();
-      }
-      const savedHost = localStorage.getItem('sepam_server_host');
-      if (savedHost) return savedHost;
-      if (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:') {
-        return 'http://192.168.137.1:8000';
-      }
-      if (window.location.port === '4200') {
-        return `http://${window.location.hostname}:8000`;
-      }
-    }
-    return '';
+    return resolveApiBaseUrl();
   }
 
   diagnostico = signal<DiagnosticoRedBackend | null>(null);
@@ -61,27 +46,25 @@ export class NetworkService {
   servidorOnline = signal(true);
   copiadoMensaje = signal<string | null>(null);
 
-  // Permite elegir en el modal si mostrar el QR del Hotspot de la Laptop o el de la Nube
-  modoQrSeleccionado = signal<'local' | 'nube'>('local');
+  // En Vercel (HTTPS) selecciona por defecto Nube; en Laptop/LAN selecciona Hotspot Local
+  modoQrSeleccionado = signal<'local' | 'nube'>(
+    typeof window !== 'undefined' && window.location.hostname.includes('vercel.app') ? 'nube' : 'local'
+  );
 
-  // URL real a la que deben conectarse los celulares en la misma red Hotspot / Wi-Fi
   urlOficial = computed(() => {
     const diag = this.diagnostico();
     if (this.modoQrSeleccionado() === 'local') {
       if (diag && diag.url_local_brigadistas) {
-        if (typeof window !== 'undefined' && window.location.port === '4200' && diag.ip_recomendada !== 'localhost') {
-          return `http://${diag.ip_recomendada}:4200/?modo=apk&server=http://${diag.ip_recomendada}:8000`;
-        }
-        return `${diag.url_local_brigadistas}?modo=apk&server=http://${diag.ip_recomendada}:8000`;
+        return diag.url_local_brigadistas;
       }
-      // Fallback por defecto para Hotspot de Windows 11 (192.168.137.1)
-      return 'http://192.168.137.1:8000/sepam/?modo=apk';
-    } else {
-      return diag?.url_nube_brigadistas || 'https://sepam-mando-operativo.vercel.app/?modo=apk';
+      if (typeof window !== 'undefined' && window.location.port === '4200') {
+        return `http://${window.location.hostname}:4200/movil?modo=apk&server=http://${window.location.hostname}:8000`;
+      }
+      return 'http://192.168.137.1:8000/sepam/?modo=apk&server=http://192.168.137.1:8000';
     }
+    return diag?.url_nube_brigadistas || 'https://sepam-mando-operativo.vercel.app/movil?modo=apk';
   });
 
-  // Código QR 100% Offline generado por el backend Python
   qrOficial = computed(() => {
     const diag = this.diagnostico();
     if (this.modoQrSeleccionado() === 'local' && diag?.qr_local_base64) {
@@ -103,6 +86,9 @@ export class NetworkService {
     this.http.get<DiagnosticoRedBackend>(`${this.baseUrl}/api/red/diagnostico`).subscribe({
       next: (data) => {
         this.diagnostico.set(data);
+        if (data.so === 'Linux') {
+          this.modoQrSeleccionado.set('nube');
+        }
         this.servidorOnline.set(true);
         this.cargando.set(false);
       },
@@ -114,7 +100,7 @@ export class NetworkService {
   }
 
   copiarTexto(texto: string, etiqueta: string = 'Enlace copiado') {
-    if (navigator.clipboard) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
       navigator.clipboard.writeText(texto).then(() => {
         this.copiadoMensaje.set(`${etiqueta} al portapapeles`);
         setTimeout(() => this.copiadoMensaje.set(null), 3000);

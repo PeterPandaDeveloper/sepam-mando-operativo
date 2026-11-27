@@ -2,10 +2,11 @@ import { Component, inject, signal, computed } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EmergencyService } from '../../services/emergency.service';
-import { 
-  MotivoAtencion, 
-  MedioTraslado, 
-  Atencion 
+import {
+  MotivoAtencion,
+  MedioTraslado,
+  TriageColor,
+  Atencion
 } from '../../models/emergency.model';
 
 @Component({
@@ -143,6 +144,37 @@ import {
                   <span>NUEVA ATENCIÓN MÉDICA</span>
                 </button>
               </div>
+              <!-- HISTORIAL RÁPIDO DE MIS ATENCIONES EN ESTE TURNO -->
+              @if (misAtencionesRecientes().length > 0) {
+                <div class="bg-white border border-[#d2dfd8] rounded-xl p-3.5 space-y-2 shadow-xs">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[10px] font-black uppercase text-[#07483b]">Mis Reportes en este Evento ({{ misAtencionesRecientes().length }})</span>
+                    <span class="text-[10px] font-mono text-[#648279]">Toca para retomar</span>
+                  </div>
+                  <div class="space-y-1.5 max-h-40 overflow-y-auto">
+                    @for (item of misAtencionesRecientes(); track item.id) {
+                      <div
+                        (click)="retomarAtencion(item)"
+                        class="p-2 rounded-lg bg-[#f5f4ed] hover:bg-[#edece4] border border-[#d2dfd8] flex items-center justify-between text-xs cursor-pointer transition-all"
+                      >
+                        <div class="min-w-0">
+                          <span class="font-mono font-black text-[#07483b] text-[11px]">{{ item.codigo }}</span>
+                          <span class="ml-1.5 font-bold text-[#0d2822] truncate">{{ item.nombresPaciente || item.motivo }}</span>
+                        </div>
+                        <span class="text-[10px] font-mono px-2 py-0.5 rounded font-bold whitespace-nowrap"
+                              [ngClass]="{
+                                'bg-red-600 text-white': item.triage === 'ROJO',
+                                'bg-amber-400 text-black': item.triage === 'AMARILLO',
+                                'bg-emerald-600 text-white': !item.triage || item.triage === 'VERDE',
+                                'bg-slate-800 text-white': item.triage === 'NEGRO'
+                              }">
+                          {{ item.estado }}
+                        </span>
+                      </div>
+                    }
+                  </div>
+                </div>
+              }
             } @else {
               
               <!-- FORMULARIO TÁCTIL DE 1 TOQUE (CERO TECLEO INNECESARIO) -->
@@ -172,6 +204,43 @@ import {
                       {{ m }}
                     </button>
                   }
+                </div>
+
+                <!-- SELECTOR RÁPIDO TRIAGE START EN CAMPO (1 PULGAR) -->
+                <div class="bg-white p-3 rounded-xl border border-[#d2dfd8] space-y-2">
+                  <label class="block text-[10px] uppercase font-black text-[#07483b]">
+                    Prioridad Triage Inicial (Método START):
+                  </label>
+                  <div class="grid grid-cols-4 gap-1.5">
+                    <button
+                      type="button"
+                      (click)="triageSeleccionado = 'VERDE'"
+                      [class.ring-2]="triageSeleccionado === 'VERDE'"
+                      class="py-2 px-1 rounded-lg bg-emerald-600 text-white text-[10px] font-black uppercase cursor-pointer ring-slate-900 transition-all"
+                      [class.opacity-45]="triageSeleccionado !== 'VERDE'"
+                    >Verde</button>
+                    <button
+                      type="button"
+                      (click)="triageSeleccionado = 'AMARILLO'"
+                      [class.ring-2]="triageSeleccionado === 'AMARILLO'"
+                      class="py-2 px-1 rounded-lg bg-amber-400 text-black text-[10px] font-black uppercase cursor-pointer ring-slate-900 transition-all"
+                      [class.opacity-45]="triageSeleccionado !== 'AMARILLO'"
+                    >Amarillo</button>
+                    <button
+                      type="button"
+                      (click)="triageSeleccionado = 'ROJO'"
+                      [class.ring-2]="triageSeleccionado === 'ROJO'"
+                      class="py-2 px-1 rounded-lg bg-red-600 text-white text-[10px] font-black uppercase cursor-pointer ring-slate-900 transition-all"
+                      [class.opacity-45]="triageSeleccionado !== 'ROJO'"
+                    >Rojo</button>
+                    <button
+                      type="button"
+                      (click)="triageSeleccionado = 'NEGRO'"
+                      [class.ring-2]="triageSeleccionado === 'NEGRO'"
+                      class="py-2 px-1 rounded-lg bg-slate-800 text-white text-[10px] font-black uppercase cursor-pointer ring-amber-400 transition-all"
+                      [class.opacity-45]="triageSeleccionado !== 'NEGRO'"
+                    >Negro</button>
+                  </div>
                 </div>
 
                 <!-- Píldoras Rápidas de Ubicación en el Sector (1 Clic) -->
@@ -558,16 +627,29 @@ export class ParamedicMobileComponent {
   mediosTraslado: MedioTraslado[] = ['Marcha asistida', 'Silla de ruedas', 'Camilla', 'Ambulancia'];
 
   motivoSeleccionado: MotivoAtencion = 'Trauma o caída';
+  triageSeleccionado: TriageColor = 'VERDE';
   ubicacionEspecifica = 'Frente a Tarima / Valla';
   cedulaPaciente = signal('');
   nombresPaciente = '';
   apellidosPaciente = '';
   edadPaciente?: number;
+  generoPaciente: 'M' | 'F' | 'OTRO' = 'M';
   medicamentosPaciente = '';
 
   acvSeleccionadoId = 'acv-1';
   medioSeleccionado: MedioTraslado = 'Camilla';
   ambulanciaSeleccionadaId = 'amb-1';
+
+  misAtencionesRecientes = computed(() => {
+    const paramId = this.emergency.paramedicoActivo().id;
+    return this.emergency.atenciones().filter(a => a.paramedicoId === paramId).slice(0, 6);
+  });
+
+  retomarAtencion(item: Atencion) {
+    if (item.estado === 'EN_ATENCION') {
+      this.casoActivo.set(item);
+    }
+  }
 
   // Algoritmo Oficial Módulo 10 del Registro Civil del Ecuador
   cedulaValida = computed(() => {
@@ -609,20 +691,23 @@ export class ParamedicMobileComponent {
     this.apellidosPaciente = '';
     this.edadPaciente = undefined;
     this.medicamentosPaciente = '';
+    this.triageSeleccionado = 'VERDE';
     this.modoFormulario.set(true);
   }
 
   confirmarAtencion() {
     this.mostrarModalConfirmacion = false;
     const nueva = this.emergency.iniciarAtencion(
-      this.motivoSeleccionado, 
+      this.motivoSeleccionado,
       this.ubicacionEspecifica,
       {
         cedula: this.cedulaPaciente() || undefined,
         nombres: this.nombresPaciente || undefined,
         apellidos: this.apellidosPaciente || undefined,
         edad: this.edadPaciente,
-        medicamentos: this.medicamentosPaciente || undefined
+        genero: this.generoPaciente,
+        medicamentos: this.medicamentosPaciente || undefined,
+        triageInicial: this.triageSeleccionado
       }
     );
     this.casoActivo.set(nueva);
