@@ -76,6 +76,7 @@ backend/exports/*.csv
 
 # Mobile & Capacitor Android artifacts
 android/
+releases/
 *.apk
 *.aab
 
