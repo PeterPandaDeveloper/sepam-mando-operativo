@@ -1,7 +1,12 @@
-import { Component, inject, signal, computed } from '@angular/core';
+import { Component, inject, signal, computed, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { IonBadge } from '@ionic/angular';
 import { EmergencyService } from '../../services/emergency.service';
+import { DatabaseService } from '../../services/database.service';
+import { AccessAuthService } from '../../services/access-auth.service';
+import { UiStateService } from '../../services/ui-state.service';
+import { isNativeCapacitorApp } from '../../services/api-config.util';
 import {
   MotivoAtencion,
   MedioTraslado,
@@ -13,49 +18,76 @@ import { validarCedulaEcuatoriana, evaluarAlgoritmoSTART } from '../../utils/cli
 @Component({
   selector: 'app-paramedic-mobile',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, IonBadge],
   template: `
     <div class="w-full max-w-xl mx-auto py-2 px-2 sm:px-4">
-      
-      <!-- Contenedor Táctico de Pantalla Completa para APK / Móvil -->
+
+      <!-- BANNER EXCLUSIVO DE ESCRITORIO: SIMULADOR WEB + DESCARGA DE APK IONIC ANDROID -->
+      @if (!esAppNativa() && !auth.esModoApkBrigadista()) {
+        <div class="mb-3 p-3 rounded-xl bg-white border-2 border-[#07483b] shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2">
+            <ion-badge color="success" class="font-mono text-[10px] px-2 py-0.5 rounded">IONIC 9 + CAPACITOR</ion-badge>
+            <span class="font-bold text-[#0d2822]">Simulador Web • App Móvil de Brigadista</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              (click)="ui.abrirModalRed()"
+              class="px-2.5 py-1.5 rounded-lg bg-[#edece4] hover:bg-[#d2dfd8] text-[#07483b] font-black text-[11px] cursor-pointer"
+            >
+              Mostrar QR Enrolamiento
+            </button>
+            <button
+              type="button"
+              (click)="db.descargarApkAndroid()"
+              class="px-3 py-1.5 rounded-lg bg-[#07483b] hover:bg-[#0b5948] text-white font-black text-[11px] cursor-pointer shadow-xs"
+            >
+              Descargar APK Android
+            </button>
+          </div>
+        </div>
+      }
+
+      <!-- Contenedor Táctico Ionic + Angular para APK / Móvil -->
       <div class="w-full bg-[#f5f4ed] border-2 border-[#07483b] rounded-2xl shadow-xl overflow-hidden relative text-[#0d2822] flex flex-col min-h-[760px]">
-        
-        <!-- Barra Superior de Estado y Cola Offline -->
+
+        <!-- Barra Superior de Estado, Enrolamiento QR y Cola Offline -->
         <div class="px-4 py-2.5 flex items-center justify-between text-xs text-[#405c54] border-b border-[#d2dfd8] bg-[#edece4]">
           <div class="flex items-center gap-2 font-mono font-bold text-[#07483b]">
             <span class="w-2.5 h-2.5 rounded-full bg-emerald-600 animate-pulse"></span>
-            <span>TERMINAL MÓVIL DE BRIGADISTA</span>
+            <span>{{ esAppNativa() ? 'SEPAM IONIC APK' : 'TERMINAL BRIGADISTA' }}</span>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1.5">
             @if (emergency.pendientesOffline() > 0) {
-              <button 
+              <button
                 type="button"
                 (click)="emergency.sincronizarColaOffline()"
                 class="text-[10px] bg-amber-500 hover:bg-amber-600 text-slate-950 px-2.5 py-1 rounded-full font-mono font-black shadow-xs cursor-pointer transition-all flex items-center gap-1 animate-pulse"
-                title="Toca para enviar reportes al Puesto de Mando ahora"
               >
-                <svg class="w-3 h-3 text-slate-950" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-                </svg>
-                <span>{{ emergency.pendientesOffline() }} guardados (Forzar Envío)</span>
+                <span>{{ emergency.pendientesOffline() }} pendientes</span>
               </button>
             } @else {
-              <span class="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-2.5 py-0.5 rounded-full font-mono font-bold">
-                CONECTADO AL PMU
+              <span class="text-[10px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full font-mono font-bold">
+                LIVE REDIS
               </span>
             }
 
-            <button 
+            <button
+              type="button"
+              (click)="modoAutoRegistroQr.set(!modoAutoRegistroQr())"
+              class="p-1 px-2 rounded-lg bg-[#07483b] text-amber-300 text-[10px] font-mono font-black cursor-pointer"
+              title="Registrarse o cambiar de brigadista con Pase QR"
+            >
+              Enrolar QR
+            </button>
+
+            <button
               type="button"
               (click)="abrirConfiguracionIp()"
               class="p-1 px-2 rounded-lg bg-white/80 hover:bg-white text-[#07483b] border border-[#d2dfd8] text-[10px] font-mono font-bold flex items-center gap-1 cursor-pointer transition-all"
               title="Configurar IP manual del Hotspot"
             >
-              <svg class="w-3 h-3 text-[#07483b]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-              </svg>
-              <span>IP Hotspot</span>
+              <span>IP</span>
             </button>
           </div>
         </div>
@@ -67,7 +99,7 @@ import { validarCedulaEcuatoriana, evaluarAlgoritmoSTART } from '../../utils/cli
               {{ emergency.paramedicoActivo().nombre.charAt(0) }}
             </div>
             <div>
-              <h2 class="text-xs font-black uppercase tracking-wider text-amber-300">Brigadista en Terreno</h2>
+              <h2 class="text-xs font-black uppercase tracking-wider text-amber-300">{{ emergency.evento().nombre }}</h2>
               <span class="text-sm font-bold text-white block">{{ emergency.paramedicoActivo().nombre }}</span>
             </div>
           </div>
@@ -82,6 +114,109 @@ import { validarCedulaEcuatoriana, evaluarAlgoritmoSTART } from '../../utils/cli
 
         <!-- CUERPO OPERATIVO -->
         <div class="flex-1 overflow-y-auto p-4 space-y-4 bg-[#f5f4ed]">
+
+          <!-- TARJETA PLUG & PLAY DE AUTO-REGISTRO / CHECK-IN VÍA QR (SE ABRE AUTOMÁTICAMENTE AL ESCANEAR QR) -->
+          @if (modoAutoRegistroQr()) {
+            <div class="bg-white border-2 border-[#07483b] rounded-2xl p-4 shadow-md space-y-3 animate-fadeIn">
+              <div class="flex items-center justify-between border-b border-[#edece4] pb-2">
+                <div>
+                  <span class="text-[10px] font-mono uppercase font-black text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
+                    Plug &amp; Play • Enrolamiento de Turno
+                  </span>
+                  <h3 class="text-sm font-black text-[#07483b] mt-1">Registro Rápido de Brigadista</h3>
+                </div>
+                <button
+                  type="button"
+                  (click)="modoAutoRegistroQr.set(false)"
+                  class="text-xs text-[#648279] hover:text-[#0d2822] font-bold cursor-pointer"
+                >
+                  Cerrar ✕
+                </button>
+              </div>
+
+              @if (errorEnrolamiento()) {
+                <div class="p-2.5 rounded-lg bg-red-50 border border-red-300 text-red-700 text-xs font-bold">
+                  {{ errorEnrolamiento() }}
+                </div>
+              }
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div class="sm:col-span-2">
+                  <label class="block text-[10px] font-black uppercase text-[#405c54] mb-1">Nombre y Apellido Completo *</label>
+                  <input
+                    type="text"
+                    [(ngModel)]="regNombre"
+                    placeholder="Ej: Lcda. Sofía Paredes"
+                    class="w-full p-2.5 rounded-xl border border-[#d2dfd8] bg-[#f5f4ed] font-bold text-[#0d2822] focus:outline-none focus:border-[#07483b]"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-[10px] font-black uppercase text-[#405c54] mb-1">Cédula / ID</label>
+                  <input
+                    type="text"
+                    maxlength="10"
+                    [(ngModel)]="regCedula"
+                    placeholder="1710034065"
+                    class="w-full p-2.5 rounded-xl border border-[#d2dfd8] bg-[#f5f4ed] font-mono font-bold text-[#0d2822]"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-[10px] font-black uppercase text-[#405c54] mb-1">Teléfono Celular</label>
+                  <input
+                    type="tel"
+                    [(ngModel)]="regTelefono"
+                    placeholder="0991234567"
+                    class="w-full p-2.5 rounded-xl border border-[#d2dfd8] bg-[#f5f4ed] font-mono font-bold text-[#0d2822]"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-[10px] font-black uppercase text-[#405c54] mb-1">Rol en este Operativo</label>
+                  <select
+                    [(ngModel)]="regRol"
+                    class="w-full p-2.5 rounded-xl border border-[#d2dfd8] bg-[#f5f4ed] font-bold text-[#07483b]"
+                  >
+                    <option value="PARAMEDICO_CAMPO">Brigadista de Campo</option>
+                    <option value="PARAMEDICO_ACV">Médico / Triage ACV</option>
+                    <option value="PARAMEDICO_AMBULANCIA">Paramédico Ambulancia</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label class="block text-[10px] font-black uppercase text-[#405c54] mb-1">Zona Asignada</label>
+                  <select
+                    [(ngModel)]="regSectorId"
+                    class="w-full p-2.5 rounded-xl border border-[#d2dfd8] bg-[#f5f4ed] font-bold text-[#07483b]"
+                  >
+                    @for (sec of emergency.sectores(); track sec.id) {
+                      <option [value]="sec.id">{{ sec.codigo }} - {{ sec.nombre }}</option>
+                    }
+                  </select>
+                </div>
+
+                <div class="sm:col-span-2">
+                  <label class="block text-[10px] font-black uppercase text-[#405c54] mb-1">Código de Pase QR (Opcional si escaneaste QR)</label>
+                  <input
+                    type="text"
+                    [(ngModel)]="regTokenQr"
+                    placeholder="OP-XXXXXX"
+                    class="w-full p-2 rounded-xl border border-[#d2dfd8] bg-white font-mono text-xs font-black uppercase text-[#07483b]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                (click)="completarAutoRegistroQr()"
+                [disabled]="registrandoQr()"
+                class="w-full py-3 rounded-xl bg-[#07483b] hover:bg-[#0b5948] text-white font-black text-xs uppercase tracking-wider cursor-pointer shadow-md transition-all"
+              >
+                {{ registrandoQr() ? 'Enlazando con el Mando...' : 'Confirmar Mi Registro e Iniciar Turno' }}
+              </button>
+            </div>
+          }
           
           <!-- Selector de Brigadista y Cambio Rápido de Ubicación -->
           <div class="bg-white border border-[#d2dfd8] rounded-xl p-3.5 shadow-xs space-y-2.5">
@@ -625,8 +760,25 @@ import { validarCedulaEcuatoriana, evaluarAlgoritmoSTART } from '../../utils/cli
     </div>
   `
 })
-export class ParamedicMobileComponent {
+export class ParamedicMobileComponent implements OnInit, OnDestroy {
   emergency = inject(EmergencyService);
+  db = inject(DatabaseService);
+  auth = inject(AccessAuthService);
+  ui = inject(UiStateService);
+
+  esAppNativa = signal(isNativeCapacitorApp());
+
+  // -- Auto-Registro Plug & Play vía QR --
+  modoAutoRegistroQr = signal(false);
+  registrandoQr = signal(false);
+  errorEnrolamiento = signal('');
+  regNombre = '';
+  regCedula = '';
+  regTelefono = '';
+  regRol: 'PARAMEDICO_CAMPO' | 'PARAMEDICO_ACV' | 'PARAMEDICO_AMBULANCIA' = 'PARAMEDICO_CAMPO';
+  regSectorId = 'sec-a';
+  regTokenQr = '';
+  private heartbeatTimer: any = null;
 
   modoFormulario = signal(false);
   casoActivo = signal<Atencion | null>(null);
@@ -637,7 +789,79 @@ export class ParamedicMobileComponent {
   // -- Configuración IP Manual --
   mostrarModalIp = signal(false);
   ipManualInput = '';
-  ipGuardadaActual = localStorage.getItem('sepam_server_host') ?? '';
+  ipGuardadaActual = typeof localStorage !== 'undefined' ? (localStorage.getItem('sepam_server_host') ?? '') : '';
+
+  ngOnInit() {
+    this.regSectorId = this.emergency.sectores()[0]?.id || 'sec-a';
+    const pendingToken = this.auth.tokenEnrolamientoQr();
+    const yaEnrolado = typeof localStorage !== 'undefined' && localStorage.getItem('sepam_brigadista_enrolado') === '1';
+
+    if (pendingToken) {
+      this.regTokenQr = pendingToken;
+      this.modoAutoRegistroQr.set(true);
+    } else if ((this.esAppNativa() || this.auth.esModoApkBrigadista()) && !yaEnrolado) {
+      this.modoAutoRegistroQr.set(true);
+    }
+
+    const etiquetaModo = this.esAppNativa() ? 'IONIC_ANDROID_APK' : 'WEB_MOVIL_QR';
+    this.emergency.enviarHeartbeatPresencia(etiquetaModo);
+    if (typeof window !== 'undefined') {
+      this.heartbeatTimer = setInterval(() => {
+        this.emergency.enviarHeartbeatPresencia(etiquetaModo);
+      }, 25000);
+    }
+  }
+
+  ngOnDestroy() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  completarAutoRegistroQr() {
+    this.errorEnrolamiento.set('');
+    if (this.regNombre.trim().length < 3) {
+      this.errorEnrolamiento.set('Ingresa tu nombre y apellido completos para registrarte.');
+      return;
+    }
+    if (this.regCedula.trim() && !validarCedulaEcuatoriana(this.regCedula.trim())) {
+      this.errorEnrolamiento.set('La cédula ingresada no es válida (Módulo 10). Déjala vacía o corrígela.');
+      return;
+    }
+
+    const sectorObj = this.emergency.sectores().find(s => s.id === this.regSectorId);
+    this.registrandoQr.set(true);
+    this.emergency.autoRegistrarBrigadistaQR({
+      token: this.regTokenQr.trim() || undefined,
+      nombre: this.regNombre.trim(),
+      cedula: this.regCedula.trim() || undefined,
+      telefono: this.regTelefono.trim() || '0990000000',
+      rol: this.regRol,
+      sector_id: this.regSectorId,
+      sector_nombre: sectorObj?.nombre || 'ZONA GENERAL',
+      dispositivo: this.esAppNativa() ? 'Ionic Android APK' : 'Móvil QR Plug & Play'
+    }).subscribe({
+      next: (res) => {
+        this.registrandoQr.set(false);
+        if (typeof localStorage !== 'undefined') {
+          if (res.token) localStorage.setItem('sepam_session_token', res.token);
+          localStorage.setItem('sepam_brigadista_enrolado', '1');
+          localStorage.removeItem('sepam_pending_enrol_token');
+        }
+        this.auth.tokenEnrolamientoQr.set(null);
+        this.emergency.cargarRecursosDesdeBackend();
+        this.emergency.setParamedicoActivo(res.brigadista);
+        this.emergency.setUsuarioSesion(res.brigadista, false);
+        this.emergency.mostrarNotificacion(res.mensaje, 'exito');
+        this.modoAutoRegistroQr.set(false);
+      },
+      error: (err) => {
+        this.registrandoQr.set(false);
+        this.errorEnrolamiento.set(err?.error?.detail || 'No se pudo completar el registro. Verifica el pase QR o la conexión.');
+      }
+    });
+  }
 
   abrirConfiguracionIp() {
     this.ipGuardadaActual = localStorage.getItem('sepam_server_host') ?? '';

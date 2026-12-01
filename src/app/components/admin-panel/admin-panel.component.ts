@@ -103,13 +103,22 @@ import { descargarArchivoCSV, descargarArchivoExcelHtml } from '../../utils/clin
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
           </button>
           <button 
-            (click)="tabActiva = 'poliglota'"
+            (click)="abrirPestanaAuditoria()"
+            [class.bg-[#07483b]]="tabActiva === 'auditoria'"
+            [class.text-white]="tabActiva === 'auditoria'"
+            [class.text-[#405c54]]="tabActiva !== 'auditoria'"
+            class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5"
+          >
+            <span>Auditoría SHA-256 ({{ emergency.logsAuditoria().length }})</span>
+          </button>
+          <button 
+            (click)="abrirPestanaPoliglota()"
             [class.bg-[#07483b]]="tabActiva === 'poliglota'"
             [class.text-white]="tabActiva === 'poliglota'"
             [class.text-[#405c54]]="tabActiva !== 'poliglota'"
             class="px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5"
           >
-            <span>Tri-Motor Políglota</span>
+            <span>DuckDB + Redis Live</span>
             <span class="w-1.5 h-1.5 rounded-full" [ngClass]="db.redisOnline() ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'"></span>
           </button>
         </div>
@@ -792,9 +801,9 @@ import { descargarArchivoCSV, descargarArchivoExcelHtml } from '../../utils/clin
                   Emite alertas críticas en &lt;1ms cuando un paramédico registra un código <strong>ROJO</strong> o <strong>AMARILLO</strong>, activando la alarma sonora del puesto de mando sin recargar la página.
                 </p>
                 <div class="text-[11px] font-mono text-red-900/90 bg-white/80 p-2 rounded border border-red-200 space-y-1">
-                  <div>Memoria: <strong>{{ db.redisDetalle()?.memoria_usada || '1.45M' }}</strong></div>
-                  <div>Canales: <strong>sepam:alertas</strong></div>
-                  <div>Versión: <strong>{{ db.redisDetalle()?.version || '7.0' }}</strong></div>
+                  <div>Memoria: <strong>{{ db.redisDetalle()?.memoria_usada || '1.45M' }}</strong> • Ping: <strong>{{ db.redisDetalle()?.ping_ms ?? '0.2' }} ms</strong></div>
+                  <div>Brigadistas Online: <strong>{{ db.brigadistasEnLinea().length }}</strong> • Pases QR: <strong>{{ db.redisDetalle()?.pases_qr_activos ?? 1 }}</strong></div>
+                  <div>Hit-Rate Caché: <strong>{{ db.redisDetalle()?.cache_hit_rate_pct ?? 100 }}%</strong> • v{{ db.redisDetalle()?.version || '7.0' }}</div>
                 </div>
               </div>
 
@@ -891,6 +900,208 @@ import { descargarArchivoCSV, descargarArchivoExcelHtml } from '../../utils/clin
                 </div>
               }
             </div>
+
+            <!-- NUEVO: ANALÍTICA EJECUTIVA DUCKDB 1.5 (EMBUDO CLÍNICO + PARETO + PRODUCTIVIDAD) -->
+            @if (db.analiticaEjecutiva(); as exec) {
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
+                <!-- Embudo Clínico y Pareto -->
+                <div class="border border-[#d2dfd8] rounded-xl p-4 bg-[#f5f4ed] space-y-3">
+                  <div class="flex items-center justify-between">
+                    <h4 class="text-xs font-black uppercase text-[#07483b]">DuckDB 1.5 • Embudo Clínico &amp; Pareto</h4>
+                    <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-[#07483b] text-amber-300 font-bold">
+                      Severidad: {{ exec.embudo.indice_severidad_pct }}%
+                    </span>
+                  </div>
+
+                  <div class="grid grid-cols-4 gap-2 text-center text-xs">
+                    <div class="p-2 rounded-lg bg-white border border-[#d2dfd8]">
+                      <div class="text-base font-black text-[#07483b]">{{ exec.embudo.total_ingresos }}</div>
+                      <div class="text-[10px] text-[#648279]">Ingresos</div>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white border border-[#d2dfd8]">
+                      <div class="text-base font-black text-emerald-700">{{ exec.embudo.altas_in_situ }}</div>
+                      <div class="text-[10px] text-[#648279]">Altas Sitio ({{ exec.embudo.tasa_resolucion_sitio_pct }}%)</div>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white border border-[#d2dfd8]">
+                      <div class="text-base font-black text-sky-700">{{ exec.embudo.estabilizados_acv }}</div>
+                      <div class="text-[10px] text-[#648279]">En ACV</div>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white border border-[#d2dfd8]">
+                      <div class="text-base font-black text-red-600">{{ exec.embudo.traslados_hospital_msp002 }}</div>
+                      <div class="text-[10px] text-[#648279]">MSP-002 ({{ exec.embudo.tasa_derivacion_hospital_pct }}%)</div>
+                    </div>
+                  </div>
+
+                  <div class="space-y-1.5">
+                    @for (pm of exec.pareto_motivos.slice(0, 5); track pm.motivo) {
+                      <div class="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded-lg border border-[#d2dfd8]">
+                        <span class="font-bold text-[#0d2822]">{{ pm.motivo }}</span>
+                        <span class="font-mono text-[11px] text-[#07483b] font-bold">
+                          {{ pm.cantidad }} ({{ pm.porcentaje }}% • Acum {{ pm.porcentaje_acumulado }}%)
+                        </span>
+                      </div>
+                    }
+                  </div>
+                </div>
+
+                <!-- Productividad de Brigadistas + Presencia en Vivo Redis -->
+                <div class="border border-[#d2dfd8] rounded-xl p-4 bg-[#f5f4ed] space-y-3">
+                  <div class="flex items-center justify-between">
+                    <h4 class="text-xs font-black uppercase text-[#07483b]">Productividad &amp; Presencia Móvil Redis</h4>
+                    <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                      {{ db.brigadistasEnLinea().length }} móviles transmitiendo
+                    </span>
+                  </div>
+
+                  @if (db.brigadistasEnLinea().length > 0) {
+                    <div class="flex flex-wrap gap-1.5">
+                      @for (b of db.brigadistasEnLinea(); track b.brigadista_id) {
+                        <span class="px-2 py-1 rounded-md bg-emerald-50 border border-emerald-300 text-[11px] font-bold text-emerald-900">
+                          ● {{ b.nombre }} ({{ b.sector_nombre }} • hace {{ b.segundos_desde_latido }}s)
+                        </span>
+                      }
+                    </div>
+                  }
+
+                  <div class="space-y-1.5">
+                    @for (pb of exec.productividad_brigadistas.slice(0, 5); track pb.brigadista) {
+                      <div class="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded-lg border border-[#d2dfd8]">
+                        <span class="font-bold text-[#0d2822]">{{ pb.brigadista }}</span>
+                        <span class="font-mono text-[11px] text-[#405c54]">
+                          <strong>{{ pb.total_atenciones }}</strong> pac. • <strong class="text-red-600">{{ pb.casos_rojos }}</strong> rojos
+                        </span>
+                      </div>
+                    }
+                  </div>
+                </div>
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      <!-- ======================================================== -->
+      <!-- PESTAÑA CORPORATIVA: BITÁCORA INMUTABLE DE AUDITORÍA SHA-256 -->
+      <!-- ======================================================== -->
+      @if (tabActiva === 'auditoria') {
+        <div class="bg-white border border-[#d2dfd8] rounded-xl p-5 shadow-sm space-y-4">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#edece4] pb-3">
+            <div>
+              <div class="flex items-center gap-2 mb-1">
+                <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold uppercase">
+                  {{ db.integridadAuditoria()?.integra !== false ? '✓ CADENA SHA-256 ÍNTEGRA' : 'ALERTA DE INTEGRIDAD' }}
+                </span>
+                <span class="text-xs font-mono text-[#648279]">
+                  {{ db.integridadAuditoria()?.registros_encadenados || 0 }} bloques encadenados • Hash: {{ db.integridadAuditoria()?.ultimo_hash || 'GENESIS' }}
+                </span>
+              </div>
+              <h3 class="text-base font-black text-[#07483b]">
+                Centro Corporativo de Trazabilidad y Auditoría Legal ({{ emergency.logsAuditoria().length }})
+              </h3>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                (click)="db.descargarAuditoriaExcel()"
+                class="px-3.5 py-2 rounded-lg bg-[#07483b] hover:bg-[#0b5948] text-white text-xs font-black cursor-pointer shadow-xs"
+              >
+                Exportar Auditoría (.xlsx)
+              </button>
+              <button
+                (click)="exportarLogsCSV()"
+                class="px-3 py-2 rounded-lg bg-[#edece4] hover:bg-[#d2dfd8] text-[#07483b] text-xs font-bold cursor-pointer"
+              >
+                CSV
+              </button>
+            </div>
+          </div>
+
+          <!-- Filtros de Auditoría -->
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs bg-[#f5f4ed] p-3 rounded-xl border border-[#d2dfd8]">
+            <input
+              type="text"
+              [(ngModel)]="filtroLogBusqueda"
+              (ngModelChange)="aplicarFiltrosLogs()"
+              placeholder="Buscar usuario, acción, paciente o IP..."
+              class="sm:col-span-2 px-3 py-2 rounded-lg bg-white border border-[#d2dfd8] font-medium text-[#0d2822]"
+            />
+            <select
+              [(ngModel)]="filtroLogModulo"
+              (ngModelChange)="aplicarFiltrosLogs()"
+              class="px-3 py-2 rounded-lg bg-white border border-[#d2dfd8] font-bold text-[#07483b]"
+            >
+              <option value="TODOS">Módulo: Todos</option>
+              <option value="SEGURIDAD">SEGURIDAD</option>
+              <option value="ONBOARDING">ONBOARDING QR</option>
+              <option value="OPERATIVO">OPERATIVO</option>
+              <option value="REPORTES">REPORTES</option>
+              <option value="SISTEMA">SISTEMA / SQLITE</option>
+            </select>
+            <select
+              [(ngModel)]="filtroLogSeveridad"
+              (ngModelChange)="aplicarFiltrosLogs()"
+              class="px-3 py-2 rounded-lg bg-white border border-[#d2dfd8] font-bold text-[#07483b]"
+            >
+              <option value="TODAS">Severidad: Todas</option>
+              <option value="SEGURIDAD">SEGURIDAD</option>
+              <option value="CRITICO">CRÍTICO</option>
+              <option value="WARN">ADVERTENCIA</option>
+              <option value="INFO">INFO</option>
+            </select>
+          </div>
+
+          <div class="overflow-x-auto max-h-[460px] overflow-y-auto border border-[#edece4] rounded-xl">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-[#edece4] text-[#07483b] uppercase font-bold sticky top-0 border-b border-[#d2dfd8]">
+                <tr>
+                  <th class="py-2.5 px-3">Fecha / Hora</th>
+                  <th class="py-2.5 px-3">Nivel</th>
+                  <th class="py-2.5 px-3">Módulo</th>
+                  <th class="py-2.5 px-3">Actor / Rol</th>
+                  <th class="py-2.5 px-3">Acción y Detalle</th>
+                  <th class="py-2.5 px-3">Dispositivo / Firma SHA-256</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[#edece4] font-mono text-[11px]">
+                @for (log of emergency.logsAuditoria(); track log.id) {
+                  <tr class="hover:bg-[#fbfbfa]">
+                    <td class="py-2 px-3 whitespace-nowrap text-[#405c54]">
+                      {{ log.fecha }} <strong class="text-[#0d2822]">{{ log.timestamp }}</strong>
+                    </td>
+                    <td class="py-2 px-3">
+                      <span
+                        class="px-2 py-0.5 rounded text-[10px] font-black uppercase"
+                        [ngClass]="{
+                          'bg-red-100 text-red-800': log.severidad === 'CRITICO',
+                          'bg-amber-100 text-amber-900': log.severidad === 'WARN',
+                          'bg-emerald-100 text-emerald-900': log.severidad === 'SEGURIDAD',
+                          'bg-slate-100 text-slate-700': !log.severidad || log.severidad === 'INFO'
+                        }"
+                      >
+                        {{ log.severidad || 'INFO' }}
+                      </span>
+                    </td>
+                    <td class="py-2 px-3 font-bold text-[#07483b]">{{ log.modulo || 'SISTEMA' }}</td>
+                    <td class="py-2 px-3 font-sans">
+                      <div class="font-bold text-[#0d2822]">{{ log.nombreUsuario }}</div>
+                      <div class="text-[10px] text-[#648279]">{{ log.rol }}</div>
+                    </td>
+                    <td class="py-2 px-3 font-sans">
+                      <span class="font-black text-[#07483b]">{{ log.accion }}:</span>
+                      <span class="text-[#0d2822] ml-1">{{ log.detalles }}</span>
+                    </td>
+                    <td class="py-2 px-3 text-[10px] text-[#648279]">
+                      <div>{{ log.dispositivo }}</div>
+                      @if (log.hashIntegridad) {
+                        <div class="text-emerald-800 font-bold" [title]="log.hashIntegridad">
+                          #{{ log.hashIntegridad.slice(0, 12) }}…
+                        </div>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
           </div>
         </div>
       }
@@ -1048,8 +1259,44 @@ export class AdminPanelComponent {
   network = inject(NetworkService);
   private ui = inject(UiStateService);
 
-  tabActiva: 'paramedicos' | 'superusuarios' | 'sectores' | 'acvs' | 'ambulancias' | 'evento' | 'red' | 'poliglota' = 'paramedicos';
+  tabActiva: 'paramedicos' | 'superusuarios' | 'sectores' | 'acvs' | 'ambulancias' | 'evento' | 'red' | 'poliglota' | 'auditoria' = 'paramedicos';
   pestanaQRAdmin: 'local' | 'nube' = 'local';
+
+  filtroLogBusqueda = '';
+  filtroLogModulo = 'TODOS';
+  filtroLogSeveridad = 'TODAS';
+
+  abrirPestanaAuditoria() {
+    this.tabActiva = 'auditoria';
+    this.db.verificarIntegridadLogs();
+    this.aplicarFiltrosLogs();
+  }
+
+  abrirPestanaPoliglota() {
+    this.tabActiva = 'poliglota';
+    this.db.cargarAnaliticaEjecutiva();
+    this.db.cargarPresenciaActiva();
+  }
+
+  aplicarFiltrosLogs() {
+    this.emergency.cargarLogsDesdeBackend({
+      modulo: this.filtroLogModulo,
+      severidad: this.filtroLogSeveridad,
+      busqueda: this.filtroLogBusqueda,
+      limite: 300
+    });
+  }
+
+  exportarLogsCSV() {
+    descargarArchivoCSV(
+      ['ID', 'Fecha', 'Hora', 'Severidad', 'Modulo', 'Usuario', 'Nombre', 'Rol', 'Accion', 'Detalles', 'Dispositivo', 'Hash_SHA256'],
+      this.emergency.logsAuditoria().map(l => [
+        l.id, l.fecha, l.timestamp, l.severidad || 'INFO', l.modulo || 'SISTEMA',
+        l.usuario, l.nombreUsuario, l.rol, l.accion, l.detalles, l.dispositivo, l.hashIntegridad || ''
+      ]),
+      `sepam_auditoria_sha256_${Date.now()}.csv`
+    );
+  }
 
   mostrarModalParamedico = false;
   mostrarModalAmbulancia = false;

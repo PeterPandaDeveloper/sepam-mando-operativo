@@ -616,7 +616,7 @@ export class CustomizerService {
   guardarEnLocalStorage() {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem('sepam_app_custom_config', JSON.stringify(this.config()));
+      localStorage.setItem('sepam_app_custom_config_v5', JSON.stringify(this.config()));
     } catch {}
   }
 
@@ -652,6 +652,7 @@ export class CustomizerService {
     this.config.set(this.crearConfigPorDefecto());
     if (typeof window !== 'undefined') {
       localStorage.removeItem('sepam_app_custom_config');
+      localStorage.removeItem('sepam_app_custom_config_v5');
     }
     this.guardarEnServidor();
   }
@@ -659,17 +660,19 @@ export class CustomizerService {
   private cargarConfiguracionGuardada() {
     if (typeof window === 'undefined') return;
     try {
-      const guardada = localStorage.getItem('sepam_app_custom_config');
+      // Limpiar clave legacy para asegurar por defecto la paleta oficial Beige Clínico & Verde Bosque SEPAM
+      localStorage.removeItem('sepam_app_custom_config');
+      const guardada = localStorage.getItem('sepam_app_custom_config_v5');
       if (guardada) {
         const validada = this.sanitizarConfig(JSON.parse(guardada));
         if (validada) {
           this.config.set(validada);
         } else {
-          localStorage.removeItem('sepam_app_custom_config');
+          localStorage.removeItem('sepam_app_custom_config_v5');
         }
       }
     } catch {
-      localStorage.removeItem('sepam_app_custom_config');
+      localStorage.removeItem('sepam_app_custom_config_v5');
     }
   }
 

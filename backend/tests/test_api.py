@@ -34,7 +34,7 @@ def test_estado_salud_y_arquitectura(client: TestClient):
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "ONLINE"
-    assert body["version"] == "4.0.0"
+    assert body["version"] == "5.0.0"
     assert "SQLite 3" in body["motores"]["oltp"]
 
 
@@ -212,3 +212,62 @@ def test_analitica_duckdb_normalizacion_24h_y_exportacion_excel(client: TestClie
     assert excel_resp.status_code == 200
     assert "spreadsheetml" in excel_resp.headers["content-type"]
     assert len(excel_resp.content) > 1000
+
+    ejecutiva = client.get("/api/analitica/ejecutiva").json()
+    assert ejecutiva["embudo"]["total_ingresos"] == 2
+    assert ejecutiva["embudo"]["traslados_hospital_msp002"] == 1
+    assert len(ejecutiva["pareto_motivos"]) >= 1
+
+
+def test_flujo_comercial_plug_and_play_qr_limpieza_y_auditoria_sha256(client: TestClient):
+    clave = client.post("/api/auth/verificar-pin", json={"pin": "2026"}).json()["clave"]
+    headers = {"X-SEPAM-Key": clave}
+
+    # 1. Admin genera Pase QR de Enrolamiento Plug & Play
+    r_qr = client.post("/api/onboarding/generar-qr", json={"duracion_horas": 12}, headers=headers)
+    assert r_qr.status_code == 200
+    token_qr = r_qr.json()["token"]
+    assert token_qr.startswith("OP-")
+
+    # 2. Móvil consulta el pase QR y auto-registra un nuevo brigadista de la empresa
+    r_info = client.get(f"/api/onboarding/info/{token_qr}")
+    assert r_info.status_code == 200
+    assert r_info.json()["valido"] is True
+
+    r_reg = client.post("/api/onboarding/registrar", json={
+        "token": token_qr,
+        "nombre": "Lcdo. Roberto Alarcón",
+        "cedula": "1710034065",
+        "telefono": "0998887766",
+        "rol": "PARAMEDICO_CAMPO",
+        "sector_id": "sec-c",
+        "sector_nombre": "ZONA C - ESCENARIO Y FOSO",
+        "dispositivo": "Ionic Android APK"
+    })
+    assert r_reg.status_code == 200
+    assert r_reg.json()["brigadista"]["nombre"] == "Lcdo. Roberto Alarcón"
+
+    # 3. Verificar presencia activa en Redis/RAM
+    activos = client.get("/api/presencia/activos").json()
+    assert activos["total_online"] >= 1
+    assert any(b["nombre"] == "Lcdo. Roberto Alarcón" for b in activos["brigadistas"])
+
+    # 4. Registrar atención y luego limpiar Dashboard completo
+    client.post("/api/atenciones", json={
+        "id": "AT-CLEAN-01",
+        "codigo": "AT-CLEAN-01",
+        "timestamp": "18:30:00",
+        "fecha": "01/12/2026",
+        "triage_color": "ROJO",
+        "paciente_nombre": "Paciente Prueba Limpieza"
+    })
+    assert len(client.get("/api/atenciones").json()) == 1
+
+    r_clean = client.post("/api/operativo/limpiar", json={"archivar_antes": False, "motivo": "Fin de simulacro"}, headers=headers)
+    assert r_clean.status_code == 200
+    assert len(client.get("/api/atenciones").json()) == 0
+
+    # 5. Verificar cadena criptográfica de auditoría SHA-256
+    integridad = client.get("/api/logs/integridad").json()
+    assert integridad["integra"] is True
+    assert integridad["registros_encadenados"] >= 4

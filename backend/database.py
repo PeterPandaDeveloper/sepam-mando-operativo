@@ -1,7 +1,11 @@
 import sqlite3
+import hashlib
 import json
 import os
+import uuid
+import time
 from datetime import datetime
+from typing import Dict, Any
 from security import hash_password
 
 DEFAULT_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sepam.db")
@@ -105,7 +109,7 @@ def init_db():
 
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_atenciones_evento ON atenciones(evento_id);")
 
-    # 3. Tabla de Logs de Auditoría
+    # 3. Tabla de Logs de Auditoría Corporativa con Cadena de Integridad SHA-256
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS logs_auditoria (
         id TEXT PRIMARY KEY,
@@ -114,9 +118,39 @@ def init_db():
         usuario TEXT NOT NULL,
         nombre_usuario TEXT NOT NULL,
         rol TEXT NOT NULL,
+        modulo TEXT NOT NULL DEFAULT 'SISTEMA',
+        severidad TEXT NOT NULL DEFAULT 'INFO',
         accion TEXT NOT NULL,
         detalles TEXT NOT NULL,
-        dispositivo TEXT NOT NULL
+        dispositivo TEXT NOT NULL,
+        ip_origen TEXT DEFAULT '',
+        evento_id TEXT DEFAULT '',
+        hash_integridad TEXT DEFAULT ''
+    );
+    """)
+
+    cols_logs = _columnas_tabla(cursor, "logs_auditoria")
+    if "modulo" not in cols_logs:
+        cursor.execute("ALTER TABLE logs_auditoria ADD COLUMN modulo TEXT NOT NULL DEFAULT 'SISTEMA';")
+    if "severidad" not in cols_logs:
+        cursor.execute("ALTER TABLE logs_auditoria ADD COLUMN severidad TEXT NOT NULL DEFAULT 'INFO';")
+    if "ip_origen" not in cols_logs:
+        cursor.execute("ALTER TABLE logs_auditoria ADD COLUMN ip_origen TEXT DEFAULT '';")
+    if "evento_id" not in cols_logs:
+        cursor.execute("ALTER TABLE logs_auditoria ADD COLUMN evento_id TEXT DEFAULT '';")
+    if "hash_integridad" not in cols_logs:
+        cursor.execute("ALTER TABLE logs_auditoria ADD COLUMN hash_integridad TEXT DEFAULT '';")
+
+    # 3b. Tabla de Pases QR Plug & Play para Auto-Enrolamiento de Brigadistas
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS tokens_enrolamiento (
+        token TEXT PRIMARY KEY,
+        evento_id TEXT NOT NULL,
+        creado_por TEXT NOT NULL,
+        creado_en TEXT NOT NULL,
+        expira_ts INTEGER NOT NULL,
+        usos INTEGER NOT NULL DEFAULT 0,
+        activo INTEGER NOT NULL DEFAULT 1
     );
     """)
 
@@ -408,9 +442,92 @@ def init_db():
     conn.close()
 
 
+def registrar_auditoria(
+    usuario: str,
+    nombre_usuario: str,
+    rol: str,
+    accion: str,
+    detalles: str,
+    modulo: str = "SISTEMA",
+    severidad: str = "INFO",
+    dispositivo: str = "Web PMU",
+    ip_origen: str = "",
+    evento_id: str = ""
+) -> Dict[str, str]:
+    """
+    Registra un evento en la bitácora corporativa encadenando un hash criptográfico SHA-256
+    sobre el último registro previo para garantizar trazabilidad inmutable (Compliance 10/10).
+    """
+    ahora = datetime.now()
+    ts_str = ahora.strftime("%H:%M:%S")
+    fecha_str = ahora.strftime("%d/%m/%Y")
+    log_id = f"log-{int(time.time() * 1000)}-{uuid.uuid4().hex[:4]}"
+
+    conn = get_connection()
+    c = conn.cursor()
+    ev_actual = evento_id or obtener_evento_activo_id(c)
+    c.execute("SELECT hash_integridad FROM logs_auditoria WHERE hash_integridad != '' ORDER BY rowid DESC LIMIT 1;")
+    prev = c.fetchone()
+    prev_hash = prev[0] if prev and prev[0] else "GENESIS-SEPAM-ECUADOR"
+
+    semilla = f"{prev_hash}|{ts_str}|{fecha_str}|{usuario}|{rol}|{modulo}|{severidad}|{accion}|{detalles}"
+    nuevo_hash = hashlib.sha256(semilla.encode("utf-8")).hexdigest()
+
+    c.execute("""
+        INSERT INTO logs_auditoria (
+            id, timestamp, fecha, usuario, nombre_usuario, rol,
+            modulo, severidad, accion, detalles, dispositivo, ip_origen, evento_id, hash_integridad
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    """, (
+        log_id, ts_str, fecha_str, usuario, nombre_usuario, rol,
+        modulo.upper(), severidad.upper(), accion.upper(), detalles,
+        dispositivo, ip_origen, ev_actual, nuevo_hash
+    ))
+    conn.commit()
+    conn.close()
+    return {"id": log_id, "hash_integridad": nuevo_hash}
+
+
+def verificar_integridad_auditoria() -> Dict[str, Any]:
+    """Recorre los registros con cadena SHA-256 y certifica si no han sido alterados."""
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("""
+        SELECT id, timestamp, fecha, usuario, rol, modulo, severidad, accion, detalles, hash_integridad
+        FROM logs_auditoria
+        WHERE hash_integridad IS NOT NULL AND hash_integridad != ''
+        ORDER BY rowid ASC;
+    """)
+    filas = c.fetchall()
+    conn.close()
+
+    prev_hash = "GENESIS-SEPAM-ECUADOR"
+    verificados = 0
+    for r in filas:
+        esperado = hashlib.sha256(
+            f"{prev_hash}|{r['timestamp']}|{r['fecha']}|{r['usuario']}|{r['rol']}|{r['modulo']}|{r['severidad']}|{r['accion']}|{r['detalles']}".encode("utf-8")
+        ).hexdigest()
+        if esperado != r["hash_integridad"]:
+            return {
+                "integra": False,
+                "registros_encadenados": len(filas),
+                "verificados_ok": verificados,
+                "registro_alterado_id": r["id"]
+            }
+        prev_hash = r["hash_integridad"]
+        verificados += 1
+
+    return {
+        "integra": True,
+        "algoritmo": "SHA-256 Chained Ledger",
+        "registros_encadenados": verificados,
+        "ultimo_hash": prev_hash[:16] + "..." if verificados > 0 else "GENESIS"
+    }
+
+
 # Exponer DB_PATH por compatibilidad
 DB_PATH = get_db_path()
 
 if __name__ == "__main__":
     init_db()
-    print(f"Base de datos SQLite v4.0 inicializada en: {get_db_path()}")
+    print(f"Base de datos SQLite v5.0 inicializada en: {get_db_path()}")

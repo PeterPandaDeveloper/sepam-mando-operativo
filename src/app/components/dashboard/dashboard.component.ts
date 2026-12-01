@@ -1,6 +1,8 @@
 import { Component, inject, signal, computed, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
 import { EmergencyService } from '../../services/emergency.service';
+import { DatabaseService } from '../../services/database.service';
 import { CustomizerService, CustomWidget, DynamicKpi } from '../../services/customizer.service';
 import { UiStateService } from '../../services/ui-state.service';
 import { Atencion, Sector, TriageColor } from '../../models/emergency.model';
@@ -9,7 +11,7 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [CommonModule, QuickEditModalComponent],
+  imports: [CommonModule, FormsModule, QuickEditModalComponent],
   template: `
     <div class="space-y-6 transition-colors duration-300">
       
@@ -125,6 +127,15 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
+              <div
+                (click)="ui.abrirModalRed()"
+                class="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-300/40 text-emerald-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                title="Ver brigadistas enlazados en vivo vía Redis y mostrar Código QR Plug & Play"
+              >
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                <span>{{ db.brigadistasEnLinea().length }} Móviles Online • QR</span>
+              </div>
+
               @if (emergency.esSuperUsuario() && emergency.historialEventos().length > 1) {
                 <select
                   [value]="emergency.evento().id"
@@ -148,7 +159,19 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
                   [ngClass]="ui.modoEdicionLego() ? 'bg-amber-400 text-slate-950 border-amber-500' : 'bg-black/30 text-white/90 border-white/25 hover:bg-black/45'"
                   title="Desbloquea o bloquea los botones de edición LEGO para evitar toques accidentales durante emergencias"
                 >
-                  <span>{{ ui.modoEdicionLego() ? '🔓 Edición Activa' : '🔒 Diseño Seguro' }}</span>
+                  <span>{{ ui.modoEdicionLego() ? 'Edición Activa' : 'Diseño Seguro' }}</span>
+                </button>
+
+                <button
+                  type="button"
+                  (click)="mostrarModalLimpiarDashboard.set(true)"
+                  class="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
+                  title="Reiniciar contadores del Dashboard a cero y liberar unidades para un nuevo turno u operativo"
+                >
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/>
+                  </svg>
+                  <span>Limpiar Dashboard</span>
                 </button>
               }
 
@@ -732,14 +755,74 @@ import { QuickEditModalComponent } from '../quick-edit-modal/quick-edit-modal.co
 
     </div>
 
+    <!-- MODAL DE CONFIRMACIÓN PARA LIMPIAR / REINICIAR DASHBOARD COMPLETO -->
+    @if (mostrarModalLimpiarDashboard()) {
+      <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+        <div class="bg-[#f5f4ed] border-2 border-[#07483b] rounded-2xl max-w-md w-full overflow-hidden shadow-2xl text-[#0d2822]">
+          <div class="bg-[#07483b] px-5 py-4 text-white flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-black uppercase tracking-wide text-amber-300">Limpiar y Reiniciar Dashboard</h3>
+              <p class="text-[11px] text-emerald-100">Deja contadores en cero y libera todas las unidades a DISPONIBLE</p>
+            </div>
+            <button (click)="mostrarModalLimpiarDashboard.set(false)" class="text-white/80 hover:text-white cursor-pointer">✕</button>
+          </div>
+
+          <div class="p-5 space-y-3.5 text-xs">
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 font-medium leading-relaxed">
+              Operativo actual: <strong>{{ emergency.evento().nombre }}</strong> ({{ emergency.atenciones().length }} pacientes en pantalla).
+              Esta acción queda firmada en la bitácora de auditoría SHA-256.
+            </div>
+
+            <label class="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-[#d2dfd8] cursor-pointer">
+              <input type="checkbox" [(ngModel)]="descargarExcelAntes" class="mt-0.5 accent-[#07483b]" />
+              <div>
+                <span class="font-black text-[#07483b] block">Descargar Respaldo Excel (.xlsx) automáticamente</span>
+                <span class="text-[11px] text-[#405c54]">Guarda en esta PC el libro oficial de 5 hojas antes de reiniciar.</span>
+              </div>
+            </label>
+
+            <label class="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-[#d2dfd8] cursor-pointer">
+              <input type="checkbox" [(ngModel)]="archivarHistoricoAntes" class="mt-0.5 accent-[#07483b]" />
+              <div>
+                <span class="font-black text-[#07483b] block">Conservar copia archivada en Historial Multievento</span>
+                <span class="text-[11px] text-[#405c54]">Desmarca esta casilla si deseas eliminar definitivamente las fichas de prueba.</span>
+              </div>
+            </label>
+          </div>
+
+          <div class="px-5 py-3 bg-white border-t border-[#d2dfd8] flex items-center justify-end gap-2">
+            <button
+              type="button"
+              (click)="mostrarModalLimpiarDashboard.set(false)"
+              class="px-4 py-2 rounded-xl bg-[#edece4] hover:bg-[#d2dfd8] text-xs font-bold text-[#405c54] cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              (click)="ejecutarLimpiezaDashboard()"
+              class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-black cursor-pointer shadow-sm"
+            >
+              Confirmar y Limpiar Dashboard
+            </button>
+          </div>
+        </div>
+      </div>
+    }
+
     <app-quick-edit-modal #quickEditor></app-quick-edit-modal>
   `
 })
 export class DashboardComponent {
   emergency = inject(EmergencyService);
+  db = inject(DatabaseService);
   customizer = inject(CustomizerService);
   ui = inject(UiStateService);
   filtroEstadoSeleccionado = 'TODOS';
+
+  mostrarModalLimpiarDashboard = signal(false);
+  descargarExcelAntes = true;
+  archivarHistoricoAntes = false;
 
   // Signals de Filtrado Cruzado (Cross-Filtering estilo Power BI)
   filtroTriagePowerBI = signal<TriageColor | null>(null);
@@ -1058,5 +1141,17 @@ export class DashboardComponent {
       this.emergency.playTacticalAlertTone(950, 0.4);
       this.emergency.mostrarNotificacion('SIRENA GENERAL ACTIVADA: Todas las zonas en alerta.', 'alerta');
     }
+  }
+
+  ejecutarLimpiezaDashboard() {
+    if (this.descargarExcelAntes && this.emergency.atenciones().length > 0) {
+      this.db.descargarExcel(this.emergency.evento().id);
+    }
+    this.emergency.limpiarDashboardCompleto(
+      this.archivarHistoricoAntes,
+      'Limpieza integral ejecutada desde banner principal del Puesto de Mando'
+    );
+    this.limpiarFiltrosPowerBI();
+    this.mostrarModalLimpiarDashboard.set(false);
   }
 }

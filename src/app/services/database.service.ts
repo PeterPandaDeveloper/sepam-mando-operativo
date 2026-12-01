@@ -33,6 +33,50 @@ export interface DuckDBResumen {
   fuente?: string;
 }
 
+export interface DuckDBEjecutiva {
+  evento_id: string;
+  motor_olap: string;
+  embudo: {
+    total_ingresos: number;
+    altas_in_situ: number;
+    estabilizados_acv: number;
+    traslados_hospital_msp002: number;
+    tasa_resolucion_sitio_pct: number;
+    tasa_derivacion_hospital_pct: number;
+    indice_severidad_pct: number;
+  };
+  pareto_motivos: Array<{
+    motivo: string;
+    cantidad: number;
+    criticos: number;
+    porcentaje: number;
+    porcentaje_acumulado: number;
+  }>;
+  productividad_brigadistas: Array<{
+    brigadista: string;
+    total_atenciones: number;
+    casos_rojos: number;
+    traslados_msp002: number;
+    zonas_cubiertas: number;
+  }>;
+  auditoria_top_acciones: Array<{
+    accion: string;
+    eventos: number;
+  }>;
+  total_logs: number;
+}
+
+export interface PresenciaBrigadista {
+  brigadista_id: string;
+  nombre: string;
+  rol: string;
+  sector_id?: string;
+  sector_nombre: string;
+  estado: string;
+  modo: string;
+  segundos_desde_latido: number;
+}
+
 export interface RedisAlerta {
   id: string;
   codigo: string;
@@ -53,20 +97,14 @@ export interface EstadoBackend {
   total_atenciones: number;
   total_logs: number;
   clientes_sse?: number;
+  brigadistas_en_linea?: number;
   motores?: {
     oltp: string;
     olap: string;
     nosql: string;
     realtime?: string;
   };
-  redis?: {
-    estado: string;
-    motor: string;
-    version?: string;
-    memoria_usada?: string;
-    canales_pubsub?: string;
-    rol?: string;
-  };
+  redis?: any;
 }
 
 @Injectable({
@@ -83,10 +121,22 @@ export class DatabaseService implements OnDestroy {
   conectado = signal(false);
   cargando = signal(false);
   resumenAnalitico = signal<DuckDBResumen | null>(null);
+  analiticaEjecutiva = signal<DuckDBEjecutiva | null>(null);
+  brigadistasEnLinea = signal<PresenciaBrigadista[]>([]);
+  integridadAuditoria = signal<{
+    integra: boolean;
+    algoritmo?: string;
+    registros_encadenados: number;
+    ultimo_hash?: string;
+  } | null>(null);
+  apkInfo = signal<{ disponible: boolean; nombre: string; tamano_mb?: number }>({
+    disponible: false,
+    nombre: 'SEPAM-Brigadistas.apk'
+  });
 
   motoresInfo = signal<{ oltp: string; olap: string; nosql: string }>({
-    oltp: 'SQLite 3 (WAL)',
-    olap: 'DuckDB 1.5',
+    oltp: 'SQLite 3 (WAL + SHA256)',
+    olap: 'DuckDB 1.5 OLAP',
     nosql: 'Redis 7 (Verificando...)'
   });
   redisOnline = signal(false);
@@ -102,8 +152,9 @@ export class DatabaseService implements OnDestroy {
   constructor() {
     this.verificarConexion();
     this.consultarAlertasRedis();
+    this.cargarPresenciaActiva();
+    this.verificarInfoApk();
 
-    // Recepción instantánea (<20ms) vía SSE sin polling agresivo
     this.streamSub = this.stream.eventos$.subscribe(ev => {
       this.conectado.set(true);
       if (ev.event === 'alerta_critica' && ev.data) {
@@ -114,14 +165,25 @@ export class DatabaseService implements OnDestroy {
           this.alertasRecientes.update(prev => [alerta, ...prev.slice(0, 14)]);
           this.reproducirChimeAlerta();
         }
-      } else if (ev.event === 'atencion_actualizada' || ev.event === 'evento_cambiado') {
+      } else if (
+        ev.event === 'atencion_actualizada' ||
+        ev.event === 'evento_cambiado' ||
+        ev.event === 'atenciones_reiniciadas'
+      ) {
+        if (ev.event === 'atenciones_reiniciadas') {
+          this.alertasRecientes.set([]);
+          this.alertaActiva.set(null);
+        }
         this.cargarResumenDuckDB();
+        this.cargarAnaliticaEjecutiva();
+      } else if (ev.event === 'brigadista_enrolado') {
+        this.cargarPresenciaActiva();
       }
     });
 
-    // Heartbeat ligero de respaldo cada 20s si el proxy corta SSE
     if (typeof window !== 'undefined') {
       this.intervaloRespaldo = setInterval(() => {
+        this.cargarPresenciaActiva();
         if (!this.stream.conectadoSSE()) {
           this.verificarConexion();
           this.consultarAlertasRedis();
@@ -151,6 +213,8 @@ export class DatabaseService implements OnDestroy {
             this.redisDetalle.set(res.redis);
           }
           this.cargarResumenDuckDB();
+          this.cargarAnaliticaEjecutiva();
+          this.verificarIntegridadLogs();
         }
       },
       error: () => {
@@ -171,6 +235,41 @@ export class DatabaseService implements OnDestroy {
       error: () => {
         this.cargando.set(false);
       }
+    });
+  }
+
+  cargarAnaliticaEjecutiva(eventoId?: string) {
+    const qs = eventoId ? `?evento_id=${encodeURIComponent(eventoId)}` : '';
+    this.http.get<DuckDBEjecutiva>(`${this.baseUrl}/api/analitica/ejecutiva${qs}`).subscribe({
+      next: (data) => this.analiticaEjecutiva.set(data),
+      error: () => {}
+    });
+  }
+
+  cargarPresenciaActiva() {
+    this.http.get<{ total_online: number; brigadistas: PresenciaBrigadista[] }>(`${this.baseUrl}/api/presencia/activos`).subscribe({
+      next: (res) => {
+        if (res && Array.isArray(res.brigadistas)) {
+          this.brigadistasEnLinea.set(res.brigadistas);
+        }
+      },
+      error: () => {}
+    });
+  }
+
+  verificarIntegridadLogs() {
+    this.http.get<any>(`${this.baseUrl}/api/logs/integridad`).subscribe({
+      next: (res) => this.integridadAuditoria.set(res),
+      error: () => {}
+    });
+  }
+
+  verificarInfoApk() {
+    this.http.get<any>(`${this.baseUrl}/api/apk/info`).subscribe({
+      next: (res) => {
+        if (res) this.apkInfo.set(res);
+      },
+      error: () => {}
     });
   }
 
@@ -237,5 +336,28 @@ export class DatabaseService implements OnDestroy {
   descargarCSV(eventoId?: string) {
     const qs = eventoId ? `?evento_id=${encodeURIComponent(eventoId)}` : '';
     window.open(`${this.baseUrl}/api/reportes/csv${qs}`, '_blank');
+  }
+
+  descargarAuditoriaExcel() {
+    this.http.get(`${this.baseUrl}/api/reportes/auditoria-excel`, {
+      headers: buildSepamHeaders(),
+      responseType: 'blob'
+    }).subscribe({
+      next: (blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Bitacora_Auditoria_SEPAM_${Date.now()}.xlsx`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      },
+      error: () => {}
+    });
+  }
+
+  descargarApkAndroid() {
+    window.open(`${this.baseUrl}/api/apk/descargar`, '_blank');
   }
 }

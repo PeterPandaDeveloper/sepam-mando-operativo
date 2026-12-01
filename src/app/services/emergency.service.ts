@@ -240,14 +240,28 @@ export class EmergencyService implements OnDestroy {
     // Suscribirse al bus de eventos en tiempo real SSE (<20ms)
     this.streamSub = this.realtime.eventos$.subscribe(ev => {
       if (ev.event === 'atencion_actualizada' || ev.event === 'atenciones_reiniciadas') {
+        if (ev.event === 'atenciones_reiniciadas') {
+          this.atenciones.set([]);
+          this.persistirCacheLocalAtenciones([]);
+        }
         this.cargarAtencionesDesdeBackend();
         this.cargarHistorialEventos();
+        this.cargarLogsDesdeBackend();
       } else if (ev.event === 'evento_cambiado') {
         this.cargarEventoDesdeBackend();
         this.cargarHistorialEventos();
         this.cargarAtencionesDesdeBackend();
+        this.cargarLogsDesdeBackend();
       } else if (ev.event === 'recursos_actualizados') {
         this.cargarRecursosDesdeBackend();
+      } else if (ev.event === 'brigadista_enrolado' && ev.data) {
+        this.cargarRecursosDesdeBackend();
+        this.cargarLogsDesdeBackend();
+        this.playTacticalAlertTone(920, 0.15);
+        this.mostrarNotificacion(
+          `📲 Brigadista ${ev.data.nombre || ''} enlazado en ${ev.data.sectorNombre || 'terreno'}`,
+          'exito'
+        );
       } else if (ev.event === 'config_ui_actualizada') {
         this.customizer.cargarDesdeServidor();
       }
@@ -628,29 +642,6 @@ export class EmergencyService implements OnDestroy {
       error: () => {
         this.syncEnProgreso = false;
       }
-    });
-  }
-
-  cargarLogsDesdeBackend() {
-    this.http.get<any[]>(`${this.baseUrl}/api/logs`).subscribe({
-      next: (rows) => {
-        if (Array.isArray(rows)) {
-          this.logsAuditoria.set(
-            rows.map(r => ({
-              id: r.id,
-              timestamp: r.timestamp,
-              fecha: r.fecha,
-              usuario: r.usuario,
-              nombreUsuario: r.nombre_usuario || r.usuario,
-              rol: r.rol,
-              accion: r.accion,
-              detalles: r.detalles,
-              dispositivo: r.dispositivo || 'Web'
-            }))
-          );
-        }
-      },
-      error: () => {}
     });
   }
 
@@ -1287,5 +1278,95 @@ export class EmergencyService implements OnDestroy {
     setTimeout(() => {
       this.notificacionActiva.set(null);
     }, 4500);
+  }
+
+  // ==================== V5.0 PLUG & PLAY QR, LIMPIEZA TOTAL Y AUDITORÍA SHA-256 ====================
+
+  limpiarDashboardCompleto(archivarAntes: boolean = false, motivo: string = 'Limpieza integral del Dashboard desde PMU') {
+    return this.http.post<any>(
+      `${this.baseUrl}/api/operativo/limpiar`,
+      { archivar_antes: archivarAntes, motivo },
+      { headers: buildSepamHeaders() }
+    ).subscribe({
+      next: (res) => {
+        this.atenciones.set([]);
+        this.persistirCacheLocalAtenciones([]);
+        this.cargarRecursosDesdeBackend();
+        this.cargarHistorialEventos();
+        this.cargarLogsDesdeBackend();
+        const extra = res?.evento_archivado_id ? ' (respaldo histórico guardado)' : '';
+        this.mostrarNotificacion(`Dashboard limpiado y unidades listas${extra}`, 'exito');
+      },
+      error: () => {
+        this.mostrarNotificacion('No se pudo limpiar el Dashboard. Verifica tu clave de Mando.', 'alerta');
+      }
+    });
+  }
+
+  autoRegistrarBrigadistaQR(payload: {
+    token?: string;
+    personal_id?: string;
+    nombre: string;
+    cedula?: string;
+    telefono?: string;
+    rol?: string;
+    sector_id?: string;
+    sector_nombre?: string;
+    dispositivo?: string;
+  }) {
+    return this.http.post<{
+      mensaje: string;
+      token: string;
+      brigadista: Paramedico;
+    }>(`${this.baseUrl}/api/onboarding/registrar`, payload);
+  }
+
+  enviarHeartbeatPresencia(modo: string = 'IONIC_MOVIL') {
+    const p = this.paramedicoActivo();
+    if (!p?.id) return;
+    this.http.post(`${this.baseUrl}/api/presencia/heartbeat`, {
+      brigadista_id: p.id,
+      nombre: p.nombre,
+      rol: p.rol,
+      sector_id: p.sectorActualId,
+      sector_nombre: p.sectorNombre,
+      estado: p.estado,
+      modo
+    }).subscribe({ error: () => {} });
+  }
+
+  cargarLogsDesdeBackend(filtros?: { modulo?: string; severidad?: string; busqueda?: string; limite?: number }) {
+    const params: string[] = [];
+    if (filtros?.modulo && filtros.modulo !== 'TODOS') params.push(`modulo=${encodeURIComponent(filtros.modulo)}`);
+    if (filtros?.severidad && filtros.severidad !== 'TODAS') params.push(`severidad=${encodeURIComponent(filtros.severidad)}`);
+    if (filtros?.busqueda) params.push(`busqueda=${encodeURIComponent(filtros.busqueda)}`);
+    params.push(`limite=${filtros?.limite || 250}`);
+    const qs = params.length ? `?${params.join('&')}` : '';
+
+    this.http.get<any[]>(`${this.baseUrl}/api/logs${qs}`).subscribe({
+      next: (rows) => {
+        if (Array.isArray(rows)) {
+          this.logsAuditoria.set(
+            rows.map(r => ({
+              id: r.id,
+              timestamp: r.timestamp,
+              fecha: r.fecha,
+              usuario: r.usuario,
+              nombreUsuario: r.nombre_usuario || r.usuario,
+              rol: r.rol,
+              modulo: r.modulo || 'SISTEMA',
+              severidad: r.severidad || 'INFO',
+              accion: r.accion,
+              detalles: r.detalles,
+              dispositivo: r.dispositivo || 'Web',
+              ipOrigen: r.ip_origen || '',
+              eventoId: r.evento_id || '',
+              hashIntegridad: r.hash_integridad || ''
+            }))
+          );
+        }
+      },
+      error: () => {}
+    });
   }
 }

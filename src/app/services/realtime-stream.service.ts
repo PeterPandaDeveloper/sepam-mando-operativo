@@ -50,7 +50,8 @@ export class RealtimeStreamService implements OnDestroy {
         'evento_cambiado',
         'recursos_actualizados',
         'config_ui_actualizada',
-        'atenciones_reiniciadas'
+        'atenciones_reiniciadas',
+        'brigadista_enrolado'
       ];
 
       tiposEventos.forEach(tipo => {

@@ -2,7 +2,7 @@ import { Injectable, signal, computed, inject, OnDestroy } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { EmergencyService } from './emergency.service';
 import { UiStateService } from './ui-state.service';
-import { resolveApiBaseUrl, buildSepamHeaders } from './api-config.util';
+import { resolveApiBaseUrl, buildSepamHeaders, isNativeCapacitorApp } from './api-config.util';
 
 export interface RespuestaVerificacion {
   valido: boolean;
@@ -45,6 +45,8 @@ export class AccessAuthService implements OnDestroy {
   errorMensaje = signal<string | null>(null);
 
   esModoApkBrigadista = signal<boolean>(false);
+  esAppNativaIonic = signal<boolean>(isNativeCapacitorApp());
+  tokenEnrolamientoQr = signal<string | null>(null);
 
   tiempoRestanteFormateado = computed(() => {
     const totalSegundos = this.segundosRestantes();
@@ -77,10 +79,22 @@ export class AccessAuthService implements OnDestroy {
 
     const urlParams = new URLSearchParams(window.location.search);
     const path = window.location.pathname.toLowerCase();
+    const enrolarParam = urlParams.get('enrolar');
+
+    if (enrolarParam) {
+      const cleanToken = enrolarParam.trim().toUpperCase();
+      this.tokenEnrolamientoQr.set(cleanToken);
+      localStorage.setItem('sepam_pending_enrol_token', cleanToken);
+      localStorage.removeItem('sepam_brigadista_enrolado');
+    } else {
+      const savedPending = localStorage.getItem('sepam_pending_enrol_token');
+      if (savedPending) this.tokenEnrolamientoQr.set(savedPending);
+    }
 
     if (
+      isNativeCapacitorApp() ||
+      Boolean(enrolarParam) ||
       urlParams.get('modo') === 'apk' ||
-      window.location.protocol === 'capacitor:' ||
       sessionStorage.getItem('sepam_modo_brigadista') === '1'
     ) {
       sessionStorage.setItem('sepam_modo_brigadista', '1');
@@ -89,6 +103,9 @@ export class AccessAuthService implements OnDestroy {
       const param = this.emergency.paramedicoActivo();
       if (param) {
         this.emergency.setUsuarioSesion(param, false);
+      }
+      if (path === '/' || path === '') {
+        this.ui.navegarAVista('movil', true);
       }
       return;
     }

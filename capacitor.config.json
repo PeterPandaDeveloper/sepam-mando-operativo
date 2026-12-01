@@ -4,16 +4,19 @@
   "webDir": "dist/sepam-mando-operativo/browser",
   "bundledWebRuntime": false,
   "server": {
+    "androidScheme": "https",
     "cleartext": true,
     "allowNavigation": [
       "192.168.*",
       "10.*",
       "172.*",
       "150.136.238.32",
+      "*.sslip.io",
       "*.vercel.app"
     ]
   },
   "android": {
-    "allowMixedContent": true
+    "allowMixedContent": true,
+    "backgroundColor": "#07483b"
   }
 }

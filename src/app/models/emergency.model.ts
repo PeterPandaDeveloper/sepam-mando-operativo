@@ -213,7 +213,12 @@ export interface LogAuditoria {
   usuario: string;
   nombreUsuario: string;
   rol: string;
+  modulo?: string;
+  severidad?: 'INFO' | 'WARN' | 'CRITICO' | 'SEGURIDAD' | string;
   accion: string;
   detalles: string;
   dispositivo: string;
+  ipOrigen?: string;
+  eventoId?: string;
+  hashIntegridad?: string;
 }

@@ -1,0 +1,7 @@
+{
+  "name": "SEPAM Brigadistas",
+  "integrations": {
+    "capacitor": {}
+  },
+  "type": "angular-standalone"
+}

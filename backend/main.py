@@ -15,7 +15,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 
-from database import get_connection, init_db, get_db_path, obtener_evento_activo_id
+from database import (
+    get_connection,
+    init_db,
+    get_db_path,
+    obtener_evento_activo_id,
+    registrar_auditoria,
+    verificar_integridad_auditoria
+)
 from security import hash_password, verify_password, crear_token_sesion, verificar_token_sesion
 from realtime_hub import realtime_hub
 import analytics
@@ -44,9 +51,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="SEPAM - Backend de Mando Operativo",
-    description="Arquitectura Políglota Multi-Evento + Tiempo Real SSE: SQLite 3 (WAL) + DuckDB 1.5 + Redis 7",
-    version="4.0.0",
+    title="SEPAM - Backend de Mando Operativo Enterprise",
+    description="Arquitectura Políglota Plug & Play (v5.0): SQLite 3 WAL + DuckDB 1.5 OLAP + Redis 7 + SSE + Ionic APK",
+    version="5.0.0",
     lifespan=lifespan
 )
 
@@ -218,6 +225,38 @@ class ParamedicoPayload(BaseModel):
     activo: bool = True
 
 
+class LimpiarOperativoPayload(BaseModel):
+    archivar_antes: Optional[bool] = False
+    motivo: Optional[str] = "Reinicio operativo solicitado desde Puesto de Mando"
+
+
+class GenerarQrOnboardingPayload(BaseModel):
+    duracion_horas: Optional[int] = 12
+    creado_por: Optional[str] = "Administrador PMU"
+
+
+class RegistrarBrigadistaQrPayload(BaseModel):
+    token: Optional[str] = ""
+    personal_id: Optional[str] = None
+    nombre: str
+    cedula: Optional[str] = ""
+    telefono: Optional[str] = "0990000000"
+    rol: Optional[str] = "PARAMEDICO_CAMPO"
+    sector_id: Optional[str] = "sec-a"
+    sector_nombre: Optional[str] = "ZONA A - GRADAS"
+    dispositivo: Optional[str] = "App Móvil Ionic / QR"
+
+
+class HeartbeatBrigadistaPayload(BaseModel):
+    brigadista_id: str
+    nombre: str
+    rol: Optional[str] = "PARAMEDICO_CAMPO"
+    sector_id: Optional[str] = ""
+    sector_nombre: Optional[str] = ""
+    estado: Optional[str] = "DISPONIBLE"
+    modo: Optional[str] = "IONIC_APP"
+
+
 # ==================== ESTADO Y STREAM SSE EN TIEMPO REAL ====================
 
 @app.get("/")
@@ -226,9 +265,9 @@ def raiz():
     if os.path.exists(os.path.join(dist_path, "index.html")):
         return RedirectResponse(url="/sepam/")
     return {
-        "sistema": "SEPAM - Mando Operativo",
-        "arquitectura": "Persistencia Políglota Multi-Evento + SSE Realtime",
-        "version": "4.0.0",
+        "sistema": "SEPAM - Mando Operativo Enterprise",
+        "arquitectura": "Plug & Play Políglota (SQLite WAL + DuckDB 1.5 + Redis 7 + SSE + Ionic APK)",
+        "version": "5.0.0",
         "estado": "OPERACIONAL"
     }
 
@@ -248,18 +287,20 @@ def estado():
     conn.close()
 
     redis_info = redis_service.get_info()
+    brigadistas_activos = redis_service.listar_brigadistas_en_linea()
 
     return {
         "status": "ONLINE",
-        "version": "4.0.0",
+        "version": "5.0.0",
         "evento_activo_id": ev_id,
         "evento_activo": evento_nombre,
         "total_atenciones": total_atenciones,
         "total_logs": total_logs,
         "clientes_sse": realtime_hub.clientes_conectados,
+        "brigadistas_en_linea": len(brigadistas_activos),
         "motores": {
-            "oltp": "SQLite 3 (WAL)",
-            "olap": "DuckDB 1.5",
+            "oltp": "SQLite 3 (WAL + SHA256 Audit)",
+            "olap": "DuckDB 1.5 (Pareto + Funnel)",
             "nosql": f"Redis 7 ({redis_info.get('estado', 'OFFLINE')})",
             "realtime": "SSE Push Stream (<20ms)"
         },
@@ -332,8 +373,22 @@ def disparar_alerta_prueba(_: str = Depends(exigir_clave_pmu)):
 # ==================== AUTENTICACIÓN CRIPTOGRÁFICA Y TELEGRAM ====================
 
 @app.post("/api/auth/login")
-def login_usuario(cred: LoginCredentials):
-    """Autenticación individual con PBKDF2-HMAC-SHA256 y emisión de Bearer Token firmado."""
+def login_usuario(cred: LoginCredentials, request: Request):
+    """Autenticación individual con PBKDF2-HMAC-SHA256, Rate-Limit Redis y auditoría SHA-256."""
+    ip_cli = request.client.host if request.client else "local"
+    if not redis_service.verificar_rate_limit(f"login:{ip_cli}", max_intentos=15, ventana_segundos=300):
+        registrar_auditoria(
+            usuario=cred.usuario.strip(),
+            nombre_usuario="Bloqueo Rate-Limit",
+            rol="DESCONOCIDO",
+            modulo="SEGURIDAD",
+            severidad="CRITICO",
+            accion="RATE_LIMIT_AUTH",
+            detalles=f"Demasiados intentos fallidos desde {ip_cli}",
+            ip_origen=ip_cli
+        )
+        raise HTTPException(status_code=429, detail="Demasiados intentos. Espera 5 minutos.")
+
     u = cred.usuario.strip().lower()
     p = cred.password.strip()
 
@@ -345,7 +400,18 @@ def login_usuario(cred: LoginCredentials):
     su = c.fetchone()
     if su and verify_password(p, su["password_hash"]):
         conn.close()
+        redis_service.limpiar_rate_limit(f"login:{ip_cli}")
         token = crear_token_sesion(sub=su["usuario"], rol=su["rol"], nombre=su["nombre"])
+        registrar_auditoria(
+            usuario=su["usuario"],
+            nombre_usuario=su["nombre"],
+            rol=su["rol"],
+            modulo="SEGURIDAD",
+            severidad="SEGURIDAD",
+            accion="LOGIN_EXITOSO",
+            detalles=f"Sesión iniciada con verificación PBKDF2-SHA256 ({su['rol']})",
+            ip_origen=ip_cli
+        )
         return {
             "autenticado": True,
             "token": token,
@@ -365,7 +431,19 @@ def login_usuario(cred: LoginCredentials):
     pm = c.fetchone()
     conn.close()
     if pm and verify_password(p, pm["password_hash"] or ""):
+        redis_service.limpiar_rate_limit(f"login:{ip_cli}")
         token = crear_token_sesion(sub=pm["usuario"], rol=pm["rol"], nombre=pm["nombre"])
+        registrar_auditoria(
+            usuario=pm["usuario"],
+            nombre_usuario=pm["nombre"],
+            rol=pm["rol"],
+            modulo="SEGURIDAD",
+            severidad="INFO",
+            accion="LOGIN_BRIGADISTA",
+            detalles=f"Ingreso operativo en zona {pm['sector_nombre']}",
+            dispositivo="App Móvil / Web",
+            ip_origen=ip_cli
+        )
         return {
             "autenticado": True,
             "token": token,
@@ -383,15 +461,52 @@ def login_usuario(cred: LoginCredentials):
             }
         }
 
+    registrar_auditoria(
+        usuario=u or "anonimo",
+        nombre_usuario="Intento Fallido",
+        rol="NO_AUTENTICADO",
+        modulo="SEGURIDAD",
+        severidad="WARN",
+        accion="LOGIN_FALLIDO",
+        detalles=f"Credenciales inválidas para usuario '{u}'",
+        ip_origen=ip_cli
+    )
     raise HTTPException(status_code=401, detail="Credenciales incorrectas.")
 
 
 @app.post("/api/auth/verificar-key")
-def verificar_key(item: ClaveVerificar):
+def verificar_key(item: ClaveVerificar, request: Request):
+    ip_cli = request.client.host if request.client else "local"
+    if not redis_service.verificar_rate_limit(f"key:{ip_cli}", max_intentos=20, ventana_segundos=300):
+        return {"valido": False, "mensaje": "Demasiados intentos fallidos. Espera 5 minutos.", "expira_en_segundos": 0}
+
     valido, ttl, datos, msj = telegram_service.verificar_clave(item.key)
     if not valido:
+        registrar_auditoria(
+            usuario="pmu.gatekeeper",
+            nombre_usuario="Gatekeeper PMU",
+            rol="SEGURIDAD",
+            modulo="SEGURIDAD",
+            severidad="WARN",
+            accion="CLAVE_RECHAZADA",
+            detalles=f"Intento fallido de clave PMU desde {ip_cli}",
+            ip_origen=ip_cli
+        )
         return {"valido": False, "mensaje": msj, "expira_en_segundos": 0}
+
+    redis_service.limpiar_rate_limit(f"key:{ip_cli}")
     token = crear_token_sesion(sub="pmu.key", rol="SUPER_ADMIN", nombre="Mando PMU", ttl_segundos=ttl)
+    es_maestra = item.key.strip() == telegram_service.MASTER_EMERGENCY_KEY
+    registrar_auditoria(
+        usuario="pedro.zavala" if es_maestra else "pmu.telegram",
+        nombre_usuario="Director de Operaciones (Clave Maestra)" if es_maestra else "SuperAdmin vía Telegram",
+        rol="SUPER_ADMIN",
+        modulo="SEGURIDAD",
+        severidad="SEGURIDAD",
+        accion="DESBLOQUEO_PMU",
+        detalles="Acceso autorizado con Clave Maestra permanente" if es_maestra else f"Acceso autorizado con clave temporal 2h (TTL {ttl}s)",
+        ip_origen=ip_cli
+    )
     return {
         "valido": True,
         "mensaje": msj,
@@ -405,11 +520,37 @@ def verificar_key(item: ClaveVerificar):
 
 
 @app.post("/api/auth/verificar-pin")
-def verificar_pin(item: PinDirectorVerificar):
+def verificar_pin(item: PinDirectorVerificar, request: Request):
+    ip_cli = request.client.host if request.client else "local"
+    if not redis_service.verificar_rate_limit(f"pin:{ip_cli}", max_intentos=12, ventana_segundos=300):
+        return {"valido": False, "mensaje": "Demasiados intentos de PIN. Espera 5 minutos.", "expira_en_segundos": 0}
+
     valido, info, msj = telegram_service.verificar_pin_director(item.pin)
     if not valido or not info:
+        registrar_auditoria(
+            usuario="direccion.pin",
+            nombre_usuario="Contingencia PIN",
+            rol="SEGURIDAD",
+            modulo="SEGURIDAD",
+            severidad="WARN",
+            accion="PIN_FALLIDO",
+            detalles=f"PIN de contingencia incorrecto desde {ip_cli}",
+            ip_origen=ip_cli
+        )
         return {"valido": False, "mensaje": msj, "expira_en_segundos": 0}
+
+    redis_service.limpiar_rate_limit(f"pin:{ip_cli}")
     token = crear_token_sesion(sub="director.pin", rol="JEFE_OPERACIONES", nombre="Dirección PMU", ttl_segundos=info["duracion_segundos"])
+    registrar_auditoria(
+        usuario="direccion.pmu",
+        nombre_usuario="Dirección Operativa",
+        rol="JEFE_OPERACIONES",
+        modulo="SEGURIDAD",
+        severidad="SEGURIDAD",
+        accion="DESBLOQUEO_PIN_DIRECCION",
+        detalles="Acceso al Puesto de Mando desbloqueado con PIN de Contingencia",
+        ip_origen=ip_cli
+    )
     return {
         "valido": True,
         "mensaje": msj,
@@ -1009,51 +1150,401 @@ def actualizar_atencion_put(atencion_id: str, item: AtencionCreate):
 
 
 @app.delete("/api/atenciones/reiniciar-operativo")
-def reiniciar_atenciones_evento(evento_id: Optional[str] = None, _: str = Depends(exigir_clave_pmu)):
+def reiniciar_atenciones_evento(evento_id: Optional[str] = None, actor: str = Depends(exigir_clave_pmu)):
     conn = get_connection()
     c = conn.cursor()
     ev_id = evento_id or obtener_evento_activo_id(c)
+    c.execute("SELECT COUNT(*) FROM atenciones WHERE evento_id = ?;", (ev_id,))
+    total_prev = c.fetchone()[0]
     c.execute("DELETE FROM atenciones WHERE evento_id = ?;", (ev_id,))
+    c.execute("UPDATE personal SET estado = 'DISPONIBLE', atencion_actual_id = NULL;")
+    c.execute("UPDATE ambulancias SET estado = 'DISPONIBLE', hospital_actual = '';")
     conn.commit()
     conn.close()
-    redis_service.invalidar_cache()
+    redis_service.limpiar_estado_operativo()
+    registrar_auditoria(
+        usuario=actor,
+        nombre_usuario="Administrador PMU",
+        rol="SUPER_ADMIN",
+        modulo="OPERATIVO",
+        severidad="WARN",
+        accion="LIMPIEZA_TOTAL_DASHBOARD",
+        detalles=f"Dashboard reiniciado a cero en evento {ev_id} ({total_prev} fichas depuradas y flota liberada)",
+        evento_id=ev_id
+    )
     realtime_hub.broadcast("atenciones_reiniciadas", {"evento_id": ev_id})
-    return {"mensaje": "Atenciones del operativo actual reiniciadas", "evento_id": ev_id}
+    realtime_hub.broadcast("recursos_actualizados", {"tipo": "todos"})
+    return {"mensaje": "Dashboard limpiado y unidades liberadas", "evento_id": ev_id, "depuradas": total_prev}
 
 
-@app.get("/api/logs")
-def listar_logs(limite: int = 200):
+@app.post("/api/operativo/limpiar")
+def limpiar_dashboard_completo(payload: Optional[LimpiarOperativoPayload] = None, actor: str = Depends(exigir_clave_pmu)):
+    """
+    Limpia por completo el Dashboard activo (o archiva previamente una copia histórica si archivar_antes=True),
+    libera todo el personal/ambulancias a DISPONIBLE, depura alertas Redis y notifica vía SSE a todas las pantallas.
+    """
+    archivar = bool(payload and payload.archivar_antes)
+    motivo = (payload.motivo if payload and payload.motivo else "Limpieza integral del Dashboard desde PMU")
+
     conn = get_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM logs_auditoria ORDER BY rowid DESC LIMIT ?;", (limite,))
-    rows = c.fetchall()
+    ev_id = obtener_evento_activo_id(c)
+    c.execute("SELECT * FROM eventos WHERE id = ?;", (ev_id,))
+    ev_actual = c.fetchone()
+    c.execute("SELECT COUNT(*) FROM atenciones WHERE evento_id = ?;", (ev_id,))
+    total_prev = c.fetchone()[0]
+
+    evento_archivado_id = None
+    if archivar and ev_actual and total_prev > 0:
+        evento_archivado_id = f"arch-{int(time.time())}"
+        ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        c.execute("""
+            INSERT INTO eventos (id, nombre, tipo, ciudad, lugar, fecha, horario, riesgo, aforo_estimado, estado, creado_en)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CERRADO', ?);
+        """, (
+            evento_archivado_id,
+            f"{ev_actual['nombre']} (Respaldo {datetime.now().strftime('%d/%m %H:%M')})",
+            ev_actual["tipo"], ev_actual["ciudad"], ev_actual["lugar"],
+            ev_actual["fecha"], ev_actual["horario"], ev_actual["riesgo"],
+            ev_actual["aforo_estimado"], ahora_str
+        ))
+        c.execute("UPDATE atenciones SET evento_id = ? WHERE evento_id = ?;", (evento_archivado_id, ev_id))
+    else:
+        c.execute("DELETE FROM atenciones WHERE evento_id = ?;", (ev_id,))
+
+    c.execute("UPDATE personal SET estado = 'DISPONIBLE', atencion_actual_id = NULL;")
+    c.execute("UPDATE ambulancias SET estado = 'DISPONIBLE', hospital_actual = '';")
+    conn.commit()
     conn.close()
-    return [dict(r) for r in rows]
+
+    redis_service.limpiar_estado_operativo()
+    detalle_audit = (
+        f"{motivo}. {total_prev} atenciones archivadas en '{evento_archivado_id}' y contadores en cero."
+        if evento_archivado_id
+        else f"{motivo}. {total_prev} atenciones eliminadas del operativo activo y flota puesta en DISPONIBLE."
+    )
+    registrar_auditoria(
+        usuario=actor,
+        nombre_usuario="Administrador PMU",
+        rol="SUPER_ADMIN",
+        modulo="OPERATIVO",
+        severidad="WARN",
+        accion="LIMPIEZA_TOTAL_DASHBOARD",
+        detalles=detalle_audit,
+        evento_id=ev_id
+    )
+    realtime_hub.broadcast("atenciones_reiniciadas", {"evento_id": ev_id, "archivado_en": evento_archivado_id})
+    realtime_hub.broadcast("recursos_actualizados", {"tipo": "todos"})
+    return {
+        "mensaje": "Dashboard reiniciado exitosamente",
+        "evento_id": ev_id,
+        "atenciones_procesadas": total_prev,
+        "evento_archivado_id": evento_archivado_id
+    }
+
+
+# ==================== ENROLAMIENTO PLUG & PLAY VÍA QR + PRESENCIA REDIS ====================
+
+@app.post("/api/onboarding/generar-qr")
+def generar_pase_qr_brigadistas(payload: Optional[GenerarQrOnboardingPayload] = None, actor: str = Depends(exigir_clave_pmu)):
+    """Genera un Pase QR Plug & Play para que los brigadistas escaneen desde su celular/APK y se auto-enrolen."""
+    horas = max(1, min(72, int(payload.duracion_horas if payload and payload.duracion_horas else 12)))
+    ttl = horas * 3600
+    codigo = f"OP-{uuid.uuid4().hex[:6].upper()}"
+    ahora_ts = int(time.time())
+    ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    conn = get_connection()
+    c = conn.cursor()
+    ev_id = obtener_evento_activo_id(c)
+    c.execute("SELECT * FROM eventos WHERE id = ?;", (ev_id,))
+    ev_row = c.fetchone()
+    evento_nombre = ev_row["nombre"] if ev_row else "OPERATIVO SEPAM"
+
+    c.execute("""
+        INSERT OR REPLACE INTO tokens_enrolamiento (token, evento_id, creado_por, creado_en, expira_ts, usos, activo)
+        VALUES (?, ?, ?, ?, ?, 0, 1);
+    """, (codigo, ev_id, actor, ahora_str, ahora_ts + ttl))
+    conn.commit()
+    conn.close()
+
+    datos_token = {
+        "token": codigo,
+        "evento_id": ev_id,
+        "evento_nombre": evento_nombre,
+        "creado_por": actor,
+        "creado_en": ahora_str,
+        "duracion_horas": horas
+    }
+    redis_service.guardar_token_onboarding(codigo, datos_token, ttl_segundos=ttl)
+
+    diag = network_manager.diagnostico_red_completo()
+    sep_nube = "&" if "?" in diag["url_nube_brigadistas"] else "?"
+    sep_loc = "&" if "?" in diag["url_local_brigadistas"] else "?"
+    url_nube = f"{diag['url_nube_brigadistas']}{sep_nube}enrolar={codigo}"
+    url_local = f"{diag['url_local_brigadistas']}{sep_loc}enrolar={codigo}"
+
+    registrar_auditoria(
+        usuario=actor,
+        nombre_usuario="Administrador PMU",
+        rol="SUPER_ADMIN",
+        modulo="ONBOARDING",
+        severidad="SEGURIDAD",
+        accion="GENERACION_PASE_QR",
+        detalles=f"Pase QR de brigadistas '{codigo}' generado para operativo '{evento_nombre}' ({horas}h)",
+        evento_id=ev_id
+    )
+
+    return {
+        "token": codigo,
+        "evento_id": ev_id,
+        "evento_nombre": evento_nombre,
+        "expira_en_horas": horas,
+        "url_nube_onboarding": url_nube,
+        "qr_nube_base64": network_manager.generar_qr_base64(url_nube),
+        "url_local_onboarding": url_local,
+        "qr_local_base64": network_manager.generar_qr_base64(url_local)
+    }
+
+
+def _validar_token_enrolamiento(token: str) -> Optional[Dict[str, Any]]:
+    tok = (token or "").strip().upper()
+    if not tok:
+        return None
+    en_redis = redis_service.obtener_token_onboarding(tok)
+    if en_redis:
+        return en_redis
+    conn = get_connection()
+    c = conn.cursor()
+    c.execute("SELECT * FROM tokens_enrolamiento WHERE token = ? AND activo = 1;", (tok,))
+    row = c.fetchone()
+    conn.close()
+    if row and int(row["expira_ts"]) >= int(time.time()):
+        return dict(row)
+    return None
+
+
+@app.get("/api/onboarding/info/{token}")
+def info_pase_onboarding(token: str):
+    """Devuelve contexto del operativo y sectores cuando el brigadista escanea el QR."""
+    info_tok = _validar_token_enrolamiento(token)
+    if not info_tok:
+        raise HTTPException(status_code=404, detail="El código QR de enrolamiento expiró o no es válido.")
+
+    recursos = _leer_recursos_db()
+    conn = get_connection()
+    c = conn.cursor()
+    ev_id = info_tok.get("evento_id") or obtener_evento_activo_id(c)
+    c.execute("SELECT * FROM eventos WHERE id = ?;", (ev_id,))
+    ev = c.fetchone()
+    conn.close()
+
+    return {
+        "valido": True,
+        "token": token.strip().upper(),
+        "evento": dict(ev) if ev else None,
+        "sectores": recursos["sectores"],
+        "personal": recursos["personal"]
+    }
+
+
+@app.post("/api/onboarding/registrar")
+def auto_registrar_brigadista_qr(payload: RegistrarBrigadistaQrPayload, request: Request):
+    """
+    Auto-registro Plug & Play de Brigadista tras escanear el QR en móvil / Ionic APK:
+    crea o actualiza su ficha en SQLite, activa presencia en vivo en Redis, audita en SHA-256
+    y emite notificación push SSE instantánea al Puesto de Mando.
+    """
+    ip_cli = request.client.host if request.client else "movil"
+    tok = (payload.token or "").strip().upper()
+    if tok:
+        info_tok = _validar_token_enrolamiento(tok)
+        if not info_tok:
+            raise HTTPException(status_code=401, detail="Pase QR inválido o expirado. Solicita un nuevo QR al Mando.")
+
+    nombre_limpio = payload.nombre.strip()
+    if len(nombre_limpio) < 3:
+        raise HTTPException(status_code=400, detail="Ingresa tu nombre y apellido completos.")
+
+    rol_seguro = payload.rol if payload.rol in ("PARAMEDICO_CAMPO", "PARAMEDICO_ACV", "PARAMEDICO_AMBULANCIA") else "PARAMEDICO_CAMPO"
+
+    conn = get_connection()
+    c = conn.cursor()
+    ev_id = obtener_evento_activo_id(c)
+
+    if payload.personal_id:
+        c.execute("SELECT * FROM personal WHERE id = ?;", (payload.personal_id,))
+        existente = c.fetchone()
+    else:
+        c.execute("SELECT * FROM personal WHERE lower(nombre) = ?;", (nombre_limpio.lower(),))
+        existente = c.fetchone()
+
+    if existente:
+        p_id = existente["id"]
+        usuario_asignado = existente["usuario"]
+        c.execute("""
+            UPDATE personal SET
+                rol = ?, sector_actual_id = ?, sector_nombre = ?,
+                telefono = ?, estado = 'DISPONIBLE', activo = 1
+            WHERE id = ?;
+        """, (
+            rol_seguro,
+            payload.sector_id or existente["sector_actual_id"],
+            payload.sector_nombre or existente["sector_nombre"],
+            payload.telefono or existente["telefono"],
+            p_id
+        ))
+    else:
+        p_id = f"param-qr-{uuid.uuid4().hex[:6]}"
+        base_usr = re.sub(r"[^a-z0-9]+", ".", nombre_limpio.lower()).strip(".")[:18] or "brigadista"
+        usuario_asignado = f"{base_usr}.{uuid.uuid4().hex[:3]}"
+        clave_inicial = (payload.cedula or "").strip()[-4:] or "2026"
+        pwd_hash = hash_password(f"sepam{clave_inicial}*")
+        c.execute("""
+            INSERT INTO personal (
+                id, nombre, usuario, password_temporal, password_hash, rol,
+                sector_actual_id, sector_nombre, estado, atencion_actual_id, telefono, activo
+            ) VALUES (?, ?, ?, '••••••••', ?, ?, ?, ?, 'DISPONIBLE', NULL, ?, 1);
+        """, (
+            p_id, nombre_limpio, usuario_asignado, pwd_hash, rol_seguro,
+            payload.sector_id or "sec-a", payload.sector_nombre or "ZONA A - GRADAS",
+            payload.telefono or "0990000000"
+        ))
+
+    if tok:
+        c.execute("UPDATE tokens_enrolamiento SET usos = usos + 1 WHERE token = ?;", (tok,))
+
+    conn.commit()
+    c.execute("SELECT * FROM personal WHERE id = ?;", (p_id,))
+    fila = c.fetchone()
+    conn.close()
+
+    brigadista_obj = {
+        "id": fila["id"],
+        "nombre": fila["nombre"],
+        "usuario": fila["usuario"],
+        "passwordTemporal": "••••••••",
+        "rol": fila["rol"],
+        "sectorActualId": fila["sector_actual_id"],
+        "sectorNombre": fila["sector_nombre"],
+        "estado": fila["estado"],
+        "telefono": fila["telefono"],
+        "activo": True
+    }
+
+    redis_service.registrar_heartbeat_brigadista(fila["id"], {
+        "nombre": fila["nombre"],
+        "rol": fila["rol"],
+        "sector_id": fila["sector_actual_id"],
+        "sector_nombre": fila["sector_nombre"],
+        "estado": "DISPONIBLE",
+        "modo": payload.dispositivo or "QR_MOVIL"
+    })
+
+    registrar_auditoria(
+        usuario=fila["usuario"],
+        nombre_usuario=fila["nombre"],
+        rol=fila["rol"],
+        modulo="ONBOARDING",
+        severidad="INFO",
+        accion="ENROLAMIENTO_QR_BRIGADISTA",
+        detalles=f"Brigadista '{fila['nombre']}' enlazado en {fila['sector_nombre']} ({fila['rol']})" + (f" con pase {tok}" if tok else ""),
+        dispositivo=payload.dispositivo or "App Móvil Ionic",
+        ip_origen=ip_cli,
+        evento_id=ev_id
+    )
+
+    token_sesion = crear_token_sesion(sub=fila["usuario"], rol=fila["rol"], nombre=fila["nombre"])
+    realtime_hub.broadcast("recursos_actualizados", {"tipo": "personal", "brigadista": brigadista_obj})
+    realtime_hub.broadcast("brigadista_enrolado", brigadista_obj)
+
+    return {
+        "mensaje": f"¡Bienvenido {fila['nombre']}! Enlazado a {fila['sector_nombre']}",
+        "token": token_sesion,
+        "brigadista": brigadista_obj
+    }
+
+
+@app.post("/api/presencia/heartbeat")
+def latido_presencia_brigadista(item: HeartbeatBrigadistaPayload):
+    redis_service.registrar_heartbeat_brigadista(item.brigadista_id, {
+        "nombre": item.nombre,
+        "rol": item.rol,
+        "sector_id": item.sector_id,
+        "sector_nombre": item.sector_nombre,
+        "estado": item.estado,
+        "modo": item.modo
+    })
+    return {"ok": True, "activos": len(redis_service.listar_brigadistas_en_linea())}
+
+
+@app.get("/api/presencia/activos")
+def obtener_brigadistas_activos():
+    lista = redis_service.listar_brigadistas_en_linea()
+    return {"total_online": len(lista), "brigadistas": lista}
+
+
+# ==================== CENTRO CORPORATIVO DE AUDITORÍA E INTEGRIDAD SHA-256 ====================
+
+@app.get("/api/logs")
+def listar_logs(
+    limite: int = 250,
+    modulo: Optional[str] = None,
+    severidad: Optional[str] = None,
+    busqueda: Optional[str] = None
+):
+    conn = get_connection()
+    c = conn.cursor()
+    condiciones = []
+    params: List[Any] = []
+
+    if modulo and modulo.upper() != "TODOS":
+        condiciones.append("upper(COALESCE(modulo, 'SISTEMA')) = ?")
+        params.append(modulo.upper())
+    if severidad and severidad.upper() != "TODAS":
+        condiciones.append("upper(COALESCE(severidad, 'INFO')) = ?")
+        params.append(severidad.upper())
+    if busqueda and busqueda.strip():
+        patron = f"%{busqueda.strip().lower()}%"
+        condiciones.append("(lower(nombre_usuario) LIKE ? OR lower(usuario) LIKE ? OR lower(accion) LIKE ? OR lower(detalles) LIKE ?)")
+        params.extend([patron, patron, patron, patron])
+
+    where_sql = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
+    params.append(max(1, min(1000, limite)))
+    c.execute(f"SELECT * FROM logs_auditoria {where_sql} ORDER BY rowid DESC LIMIT ?;", params)
+    rows = [dict(r) for r in c.fetchall()]
+    conn.close()
+    return rows
+
+
+@app.get("/api/logs/integridad")
+def auditar_integridad_cadena():
+    return verificar_integridad_auditoria()
 
 
 @app.post("/api/logs")
-def registrar_log(item: LogCreate):
-    conn = get_connection()
-    c = conn.cursor()
-    log_id = item.id or f"log-{int(time.time() * 1000)}-{uuid.uuid4().hex[:4]}"
-    c.execute("""
-        INSERT INTO logs_auditoria (id, timestamp, fecha, usuario, nombre_usuario, rol, accion, detalles, dispositivo)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-    """, (
-        log_id, item.timestamp, item.fecha, item.usuario, item.nombre_usuario,
-        item.rol, item.accion, item.detalles, item.dispositivo or "Web"
-    ))
-    conn.commit()
-    conn.close()
-    return {"mensaje": "Log registrado exitosamente", "id": log_id}
+def registrar_log(item: LogCreate, request: Request):
+    ip_cli = request.client.host if request.client else "web"
+    info = registrar_auditoria(
+        usuario=item.usuario,
+        nombre_usuario=item.nombre_usuario,
+        rol=item.rol,
+        accion=item.accion,
+        detalles=item.detalles,
+        modulo="OPERATIVO",
+        severidad="INFO",
+        dispositivo=item.dispositivo or "Web",
+        ip_origen=ip_cli
+    )
+    return {"mensaje": "Log registrado con firma SHA-256", "id": info["id"], "hash": info["hash_integridad"]}
 
 
-# ==================== ANALÍTICA DUCKDB Y REPORTES POR EVENTO ====================
+# ==================== ANALÍTICA DUCKDB 1.5 Y REPORTES EJECUTIVOS ====================
 
 @app.get("/api/analitica/resumen")
 def analitica_resumen(evento_id: Optional[str] = None):
     if not evento_id:
-        cached = redis_service.get_cache_metricas()
+        cached = redis_service.get_cache_metricas("resumen_metricas")
         if cached:
             cached["fuente"] = "REDIS_CACHE"
             return cached
@@ -1062,10 +1553,28 @@ def analitica_resumen(evento_id: Optional[str] = None):
         resultado = analytics.obtener_resumen_operativo(evento_id=evento_id)
         resultado["fuente"] = "DUCKDB_COMPUTED"
         if not evento_id:
-            redis_service.set_cache_metricas(resultado, ttl_segundos=5)
+            redis_service.set_cache_metricas(resultado, ttl_segundos=5, sufijo="resumen_metricas")
         return resultado
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error en motor DuckDB: {str(e)}")
+
+
+@app.get("/api/analitica/ejecutiva")
+def analitica_ejecutiva(evento_id: Optional[str] = None):
+    if not evento_id:
+        cached = redis_service.get_cache_metricas("ejecutiva")
+        if cached:
+            cached["fuente"] = "REDIS_CACHE"
+            return cached
+    try:
+        resultado = analytics.obtener_analitica_ejecutiva(evento_id=evento_id)
+        resultado["brigadistas_en_linea"] = redis_service.listar_brigadistas_en_linea()
+        resultado["fuente"] = "DUCKDB_OLAP_1.5"
+        if not evento_id:
+            redis_service.set_cache_metricas(resultado, ttl_segundos=5, sufijo="ejecutiva")
+        return resultado
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error en motor ejecutivo DuckDB: {str(e)}")
 
 
 @app.get("/api/analitica/curva-horaria")
@@ -1098,6 +1607,30 @@ def descargar_reporte_excel(evento_id: Optional[str] = None):
     os.makedirs(temp_dir, exist_ok=True)
     archivo = os.path.join(temp_dir, nombre_descarga)
     analytics.generar_reporte_excel(archivo, evento_id=ev_id)
+    registrar_auditoria(
+        usuario="pmu.reportes",
+        nombre_usuario="Puesto de Mando",
+        rol="SUPER_ADMIN",
+        modulo="REPORTES",
+        severidad="INFO",
+        accion="DESCARGA_EXCEL_OFICIAL",
+        detalles=f"Exportación libro multi-hoja DuckDB ({nombre_descarga})",
+        evento_id=ev_id
+    )
+    return FileResponse(
+        path=archivo,
+        filename=nombre_descarga,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+
+@app.get("/api/reportes/auditoria-excel")
+def descargar_auditoria_excel(_: str = Depends(exigir_clave_pmu)):
+    nombre_descarga = f"Bitacora_Auditoria_SEPAM_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+    temp_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exports")
+    os.makedirs(temp_dir, exist_ok=True)
+    archivo = os.path.join(temp_dir, nombre_descarga)
+    analytics.generar_reporte_auditoria_excel(archivo)
     return FileResponse(
         path=archivo,
         filename=nombre_descarga,
@@ -1123,6 +1656,50 @@ def descargar_reporte_csv(evento_id: Optional[str] = None):
         path=archivo,
         filename=nombre_descarga,
         media_type="text/csv"
+    )
+
+
+# ==================== DISTRIBUCIÓN DIRECTA DE APK ANDROID (IONIC + CAPACITOR) ====================
+
+def _buscar_ruta_apk() -> Optional[str]:
+    base_backend = os.path.dirname(os.path.abspath(__file__))
+    raiz_repo = os.path.dirname(base_backend)
+    candidatos = [
+        os.path.join(base_backend, "releases", "SEPAM-Brigadistas.apk"),
+        os.path.join(raiz_repo, "releases", "SEPAM-Brigadistas.apk"),
+        os.path.join(raiz_repo, "public", "SEPAM-Brigadistas.apk"),
+        os.path.join(raiz_repo, "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk")
+    ]
+    for ruta in candidatos:
+        if os.path.exists(ruta):
+            return ruta
+    return None
+
+
+@app.get("/api/apk/info")
+def info_apk_android():
+    ruta = _buscar_ruta_apk()
+    if not ruta:
+        return {"disponible": False, "nombre": "SEPAM-Brigadistas.apk"}
+    tam_mb = round(os.path.getsize(ruta) / (1024 * 1024), 2)
+    return {
+        "disponible": True,
+        "nombre": "SEPAM-Brigadistas.apk",
+        "tamano_mb": tam_mb,
+        "framework": "Ionic 9 + Angular 21 + Capacitor 9",
+        "url_descarga": "/api/apk/descargar"
+    }
+
+
+@app.get("/api/apk/descargar")
+def descargar_apk_android():
+    ruta = _buscar_ruta_apk()
+    if not ruta:
+        raise HTTPException(status_code=404, detail="APK aún no compilado en este servidor.")
+    return FileResponse(
+        path=ruta,
+        filename="SEPAM-Brigadistas.apk",
+        media_type="application/vnd.android.package-archive"
     )
 
 

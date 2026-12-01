@@ -1,5 +1,23 @@
 import { HttpHeaders } from '@angular/common/http';
 
+export const CLOUD_PRODUCTION_URL = 'https://sepam-mando-operativo.vercel.app';
+
+/**
+ * Detecta si la aplicación corre empaquetada dentro del contenedor nativo Ionic + Capacitor (APK Android / iOS).
+ */
+export function isNativeCapacitorApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as any).Capacitor;
+  if (cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) {
+    return true;
+  }
+  return (
+    window.location.protocol === 'capacitor:' ||
+    window.location.protocol === 'ionic:' ||
+    window.location.protocol === 'file:'
+  );
+}
+
 export function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
@@ -15,8 +33,10 @@ export function resolveApiBaseUrl(): string {
       return savedHost.trim().replace(/\/+$/, '');
     }
 
-    if (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:') {
-      return 'http://192.168.137.1:8000';
+    // En la APK nativa Android/iOS conecta Plug & Play a la nube HTTPS por defecto
+    // (o cambia a IP Hotspot local cuando el brigadista escanea un QR local)
+    if (isNativeCapacitorApp()) {
+      return CLOUD_PRODUCTION_URL;
     }
 
     if (window.location.port === '4200') {
